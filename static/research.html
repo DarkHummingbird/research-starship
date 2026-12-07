@@ -150,101 +150,98 @@
       </div>
 
       <div id="libraryView" data-view="library">
-        <section class="panel import-panel" aria-labelledby="importTitle">
-          <div class="library-db-bar"><span>当前课题：<strong id="libraryProjectName">未选择</strong></span><select id="collectionSelect" aria-label="选择知识库"></select><input id="newCollectionName" placeholder="新知识库名称" aria-label="新知识库名称" hidden /><button id="libraryNewProject" class="primary" type="button">新建知识库</button></div>
-          <details id="dbSettings" class="panel secondary-panel"><summary>知识库设置（切块与检索）</summary>
-            <label>默认切块方式<select id="dbChunking"><option value="auto">自动处理（推荐）</option><option value="parent_recursive">按父子递归拆分</option><option value="recursive">按段落递归拆分</option><option value="fixed">按固定长度拆分</option><option value="semantic">按语义拆分（本机处理）</option></select></label>
-            <div class="advanced-grid"><label>分段最大长度<input id="dbChunkSize" type="number" value="1600" min="200" max="8000" /></label><label>分段重叠<input id="dbChunkOverlap" type="number" value="200" min="0" max="2000" /></label></div>
-            <div class="advanced-grid"><label>检索方式<select id="dbRetrievalMode"><option value="hybrid">混合检索（推荐）</option><option value="vector">仅向量检索</option><option value="lexical">仅关键词检索</option></select></label><label>返回来源数 TopK<input id="dbTopK" type="number" value="3" min="1" max="10" /></label></div>
-            <p id="dbRetrievalInfo" class="source-entry-description">Embedding 与 Rerank 使用当前在线配置，可在“数据与隐私”中查看。</p>
-            <button id="saveDbSettings" class="primary" type="button">保存设置</button>
-          </details>
-          <p id="uploadGuard" class="warning" hidden>请先新建或选择一个资料库，再上传资料。</p>
-          <div class="panel-heading"><div><h3 id="importTitle">第一步：上传资料</h3><p>默认按论文读取并自动整理，原件不会被改写。</p></div><span class="tag">PDF、DOCX、Markdown、TeX、CSV、HTML</span></div>
-          <form id="uploadForm" class="upload-form">
-            <label class="file-picker"><span>选择研究资料</span><input id="fileInput" type="file" accept=".pdf,.docx,.md,.markdown,.tex,.csv,.html,.htm" /></label>
-            <label class="file-picker"><span>选择文件夹</span><input id="folderInput" type="file" webkitdirectory multiple /></label>
-            <label>资料保密级别<select id="confidentiality"><option value="L1">公开资料：可使用已启用的外部服务</option><option value="L2" selected>内部资料（默认）：外发前需确认</option><option value="L3">保密资料：仅本机处理</option></select></label>
-            <button class="primary" type="submit">上传并自动分析</button>
-            <details class="advanced-settings"><summary>高级设置</summary><div class="advanced-grid"><label>资料类型<select id="documentType"><option value="paper">论文/研究资料</option><option value="tutorial">教程</option><option value="repository">仓库资料</option></select></label><label>内容拆分方式<select id="chunkingStrategy"><option value="auto">自动处理（推荐）</option><option value="recursive">按段落递归拆分</option><option value="fixed">按固定长度拆分</option><option value="semantic">按语义拆分（本机处理）</option></select></label></div></details>
-          </form>
-          <div class="source-entry-list">
-            <details class="external-sources"><summary><span>从 arXiv 导入论文</span><small>检索公开论文，选择后下载 PDF</small></summary><p class="source-entry-description">按论文 ID 和版本保存来源，解析章节、方法、指标与引文；确认前不会进入正式检索。</p><form id="arxivForm" class="source-form"><label>论文关键词<input id="arxivQuery" placeholder="例如：retrieval augmented generation" required /></label><button type="submit">检索候选论文</button><div id="arxivCandidates" class="candidate-list" tabindex="-1" aria-label="论文检索结果"></div></form></details>
-            <details class="external-sources"><summary><span>从 GitHub 导入仓库资料</span><small>读取公开仓库的文档或代码</small></summary><p class="source-entry-description">来源绑定固定 commit，可选择 README、项目文档或代码文件；按仓库资料处理，不套用论文分析。</p><form id="githubForm" class="source-form"><label>仓库地址<input id="githubRepo" placeholder="owner/repository" required /></label><label>指定文件（可选，逗号分隔）<input id="githubPaths" placeholder="README.md,pyproject.toml" /></label><button type="submit">读取固定版本并导入</button></form></details>
-            <details class="external-sources"><summary><span>从网页导入公开资料</span><small>导入公开网页正文，不支持需登录页面</small></summary>
-            <form id="discWebpageForm" class="compact-form">
-              <label>公开网页链接（仅 HTTPS，不支持需登录页面）<input id="discWebpageUrl" type="url" required placeholder="https://example.com/paper" /></label>
-              <button class="primary" type="submit">导入到当前课题</button>
-            </form>
-</details>
+        <section class="panel library-panel" aria-labelledby="collectionOverviewTitle">
+          <div class="library-db-bar"><span>当前课题：<strong id="libraryProjectName">未选择</strong></span><button id="libraryOverviewButton" class="back-button" type="button" hidden>← 返回知识库列表</button><select id="collectionSelect" aria-label="选择知识库" hidden></select><button id="libraryNewProject" class="primary" type="button">新建知识库</button></div>
+          <div id="collectionCreatePanel" class="collection-create-panel" hidden><label>名称<input id="newCollectionName" placeholder="例如：混合检索论文" aria-label="新知识库名称" maxlength="80" /></label><label>描述<input id="newCollectionDescription" placeholder="这个知识库用于回答什么问题？" maxlength="2000" /></label><label>标签<input id="newCollectionTags" placeholder="用逗号分隔，例如：论文,RAG" /></label></div>
+          <div id="collectionOverview"><div class="panel-heading"><div><h3 id="collectionOverviewTitle">知识库</h3><p>按主题管理资料；上传后先核对，确认启用后才参与问答。</p></div></div><div id="collectionCards" class="collection-cards"></div></div>
+          <div id="collectionDetail" hidden>
+            <div id="collectionProfile" class="collection-profile"></div>
+            <div class="library-tabs" role="tablist" aria-label="知识库管理"><button id="libraryTabDocuments" class="active" type="button" role="tab" aria-selected="true" data-library-tab="documents">文档</button><button id="libraryTabMetadata" type="button" role="tab" aria-selected="false" data-library-tab="metadata">元数据</button><button id="libraryTabSettings" type="button" role="tab" aria-selected="false" data-library-tab="settings">检索设置</button></div>
+            <section id="libraryDocumentsTab" data-library-panel="documents">
+              <div class="review-strip"><span id="reviewQueueCount" class="tag">0 项待确认</span><span>待确认资料不会参与检索</span><button id="showPendingReview" class="quiet-button" type="button">查看待确认</button></div>
+              <details id="uploadPanel" class="panel secondary-panel"><summary><span>上传或导入资料</span><small>原件不会被改写；普通资料默认不强制论文分析</small></summary>
+                <p id="uploadGuard" class="warning" hidden>请先新建或选择一个知识库，再上传资料。</p>
+                <div class="panel-heading"><div><h3 id="importTitle">上传资料</h3><p>上传后加入当前知识库，确认启用后才用于问答。</p></div><span class="tag">PDF、DOCX、Markdown、TeX、CSV、HTML</span></div>
+                <form id="uploadForm" class="upload-form">
+                  <label class="file-picker"><span>选择研究资料</span><input id="fileInput" type="file" accept=".pdf,.docx,.md,.markdown,.tex,.csv,.html,.htm" /></label>
+                  <label class="file-picker"><span>选择文件夹</span><input id="folderInput" type="file" webkitdirectory multiple /></label>
+                  <label>资料保密级别<select id="confidentiality"><option value="L1">公开资料：可使用已启用的外部服务</option><option value="L2" selected>内部资料（默认）：外发前需确认</option><option value="L3">保密资料：仅本机处理</option></select></label>
+                  <button class="primary" type="submit">上传并自动分析</button>
+                  <details class="advanced-settings"><summary>高级设置</summary><div class="advanced-grid"><label>资料类型<select id="documentType"><option value="tutorial" selected>普通资料 / 教程</option><option value="paper">论文（需结构化审核）</option><option value="repository">仓库资料</option></select></label><label>内容拆分方式<select id="chunkingStrategy"><option value="auto">自动处理（推荐）</option><option value="recursive">按段落递归拆分</option><option value="fixed">按固定长度拆分</option><option value="semantic">按语义拆分（本机处理）</option></select></label></div></details>
+                </form>
+                <div class="source-entry-list">
+                  <details class="external-sources"><summary><span>从 arXiv 导入论文</span><small>检索公开论文，选择后下载 PDF</small></summary><p class="source-entry-description">按论文 ID 和版本保存来源，解析章节、方法、指标与引文；确认前不会进入正式检索。</p><form id="arxivForm" class="source-form"><label>论文关键词<input id="arxivQuery" placeholder="例如：retrieval augmented generation" required /></label><button type="submit">检索候选论文</button><div id="arxivCandidates" class="candidate-list" tabindex="-1" aria-label="论文检索结果"></div></form></details>
+                  <details class="external-sources"><summary><span>从 GitHub 导入仓库资料</span><small>读取公开仓库的文档或代码</small></summary><p class="source-entry-description">来源绑定固定 commit，可选择 README、项目文档或代码文件；按仓库资料处理，不套用论文分析。</p><form id="githubForm" class="source-form"><label>仓库地址<input id="githubRepo" placeholder="owner/repository" required /></label><label>指定文件（可选，逗号分隔）<input id="githubPaths" placeholder="README.md,pyproject.toml" /></label><button type="submit">读取固定版本并导入</button></form></details>
+                  <details class="external-sources"><summary><span>从网页导入公开资料</span><small>导入公开网页正文，不支持需登录页面</small></summary><form id="discWebpageForm" class="compact-form"><label>公开网页链接（仅 HTTPS，不支持需登录页面）<input id="discWebpageUrl" type="url" required placeholder="https://example.com/paper" /></label><button class="primary" type="submit">导入到当前知识库</button></form></details>
+                </div>
+              </details>
+            </section>
+            <section id="libraryMetadataTab" data-library-panel="metadata" hidden><div class="collection-profile-form"><label>知识库名称<input id="collectionNameInput" maxlength="80" /></label><label>描述<textarea id="collectionDescriptionInput" rows="2" maxlength="2000"></textarea></label><label>标签（逗号分隔）<input id="collectionTagsInput" placeholder="论文,RAG" /></label></div><div class="metadata-schema-heading"><div><h3>文档元数据字段</h3><p>字段由当前知识库定义，文档在右侧抽屉中填写；修改元数据不会触发内容重新审核。</p></div></div><div id="metadataFieldList" class="metadata-field-list"></div><form id="metadataFieldForm" class="metadata-field-form"><label>字段名称<input id="metadataFieldName" required maxlength="80" placeholder="例如：作者、年份、赛季" /></label><label>类型<select id="metadataFieldType"><option value="text">文本</option><option value="number">数字</option><option value="date">日期</option><option value="select">单选</option><option value="multi_select">多选</option></select></label><label>选项（单选/多选填写，逗号分隔）<input id="metadataFieldOptions" placeholder="例如：期刊,会议,预印本" /></label><button type="submit">添加字段</button></form><button id="saveCollectionProfile" class="primary" type="button">保存知识库资料</button></section>
+            <section id="librarySettingsTab" data-library-panel="settings" hidden><div id="dbSettings" class="collection-settings"><label>默认切块方式<select id="dbChunking"><option value="auto">自动处理（推荐）</option><option value="parent_recursive">按父子递归拆分</option><option value="recursive">按段落递归拆分</option><option value="fixed">按固定长度拆分</option><option value="semantic">按语义拆分（本机处理）</option></select></label><div class="advanced-grid"><label>分段最大长度<input id="dbChunkSize" type="number" value="1600" min="200" max="8000" /></label><label>分段重叠<input id="dbChunkOverlap" type="number" value="200" min="0" max="2000" /></label></div><div class="advanced-grid"><label>检索方式<select id="dbRetrievalMode"><option value="hybrid">混合检索（推荐）</option><option value="vector">仅向量检索</option><option value="lexical">仅关键词检索</option></select></label><label>返回来源数 TopK<input id="dbTopK" type="number" value="3" min="1" max="10" /></label></div><p id="dbRetrievalInfo" class="source-entry-description">Embedding 与 Rerank 使用当前在线配置，可在“数据与隐私”中查看。</p><button id="saveDbSettings" class="primary" type="button">保存检索设置</button></div></section>
           </div>
         </section>
-        <section class="panel review-panel" aria-labelledby="reviewTitle">
-          <div class="panel-heading"><div><h3 id="reviewTitle">第二步：人工确认后入库</h3><p>这里只列出待确认资料。核对异常字段和对应原文后，再决定是否保存。</p></div><span id="reviewQueueCount" class="tag">0 项待确认</span></div>
-          <div class="review-layout"><div id="reviewList" class="document-list" aria-label="待确认资料列表"></div><div id="reviewPreviewMount" class="preview-mount"></div></div>
-          <section class="state-review-section" aria-labelledby="stateReviewTitle"><h3 id="stateReviewTitle">关联结论与课题状态复核</h3><p>资料变化不会自动修改结论；请核对后决定保留、修改或废弃。</p><div id="reviewStateList" class="state-list"></div></section>
+        <section id="documentsPanel" class="panel documents-panel" aria-labelledby="documentsTitle" hidden>
+          <div class="panel-heading"><div><h3 id="documentsTitle">知识库文档</h3><p>点击文档，在右侧核对内容、元数据和启用状态。</p></div><span id="memoryCount" class="tag">0 条课题笔记</span><input id="docSearch" type="search" placeholder="搜索标题或元数据" aria-label="搜索资料标题或元数据" /><select id="docStatusFilter" aria-label="按状态筛选"><option value="all">全部</option><option value="pending">待确认</option><option value="approved">已确认</option><option value="rejected">不保存</option><option value="deleted">回收站</option></select></div>
+          <div class="document-library-list"><div id="documentList" class="document-list"><p class="empty">这个知识库还没有资料。</p></div><div id="reviewList" class="document-list" aria-label="待确认资料列表" hidden></div><div id="reviewPreviewMount" class="preview-mount" hidden></div></div>
+          <details class="state-review-section"><summary>关联结论与课题状态复核</summary><p>资料变化不会自动修改结论；请核对后决定保留、修改或废弃。</p><div id="reviewStateList" class="state-list"></div></details>
         </section>
-
-
+        <button id="documentDrawerBackdrop" class="document-drawer-backdrop" type="button" aria-label="关闭文档详情" hidden></button>
+        <aside id="documentDrawer" class="document-drawer" role="dialog" aria-modal="true" aria-label="文档详情与审核" hidden>
+          <div id="libraryPreviewMount" class="preview-mount">
+            <article id="documentPreview" class="document-preview" hidden>
+              <div class="preview-heading"><div><h4 id="documentTitle" tabindex="-1"></h4><p id="documentInfo"></p></div><span id="documentStatus" class="status-badge"></span><button id="documentDrawerClose" class="quiet-button" type="button" aria-label="关闭文档详情">关闭</button></div>
+              <div id="noteTrust" class="note-trust" hidden></div>
+              <div id="paperWorkspace" class="paper-workspace"><div id="paperSourcePane" class="paper-source" hidden><p id="highlightStatus" role="status">选择字段查看对应原文。</p><img id="highlightImage" alt="原文高亮页面" hidden><iframe id="pdfPreview" class="pdf-preview" title="原始 PDF 预览" hidden></iframe><pre id="paperText" class="preview-content" hidden></pre></div><div class="paper-details">
+              <div class="tabs" role="tablist" aria-label="资料内容">
+                <button class="tab" id="tab-analysis" data-tab="analysis" role="tab" aria-controls="previewPanel" tabindex="-1" aria-selected="false" type="button">核心内容</button>
+                <button class="tab active" id="tab-source" data-tab="source" role="tab" aria-controls="previewPanel" aria-selected="true" type="button">原文</button>
+                <button class="tab" id="tab-sources" data-tab="sources" role="tab" aria-controls="previewPanel" tabindex="-1" aria-selected="false" type="button">来源</button>
+                <button class="tab" id="tab-metadata" data-tab="metadata" role="tab" aria-controls="previewPanel" tabindex="-1" aria-selected="false" type="button">元数据</button>
+              </div>
+              <details id="diagnostics" class="diagnostics"><summary>诊断与原始输出</summary><div class="diagnostic-actions"><button data-tab="parsed" type="button">解析结果</button><button data-tab="raw" type="button">原始模型输出</button></div></details>
+              <div id="previewPanel" role="tabpanel" aria-labelledby="tab-source"><pre id="previewContent" class="preview-content" tabindex="0"></pre>
+              <section id="analysisReviewQueue" class="analysis-review-queue" hidden aria-label="需要核对的字段"></section>
+              <div id="analysisEditor" class="analysis-editor" hidden></div><form id="documentMetadataForm" class="document-metadata-form" hidden><div id="documentSystemMetadata" class="document-system-metadata"></div><div id="documentMetadataFields"></div><button id="saveDocumentMetadata" type="submit">保存元数据</button></form></div>
+              <details id="paperQuestionPanel"><summary>课题问答</summary><p>检索当前课题中已确认的资料；未确认的资料不会参与回答。</p><form id="paperQuestionForm"><label for="paperQuestion">你的问题</label><textarea id="paperQuestion" rows="2" required placeholder="例如：这篇论文使用了什么方法？"></textarea><button type="submit">查找依据</button></form><div id="paperQuestionResult" role="status"></div></details>
+              <div class="review-actions">
+                <button id="approveDocument" class="primary" type="button">确认并启用</button>
+                <button id="rejectDocument" class="danger" type="button">不保存这份资料</button>
+                <button id="convertToTutorial" type="button" hidden>按普通资料审核</button>
+                <button id="analyzeDocument" type="button">重新分析</button>
+                <button id="saveAnalysis" type="button">保存字段修正</button>
+                <button id="ocrDocumentOnline" type="button">DeepSeek 在线文字识别</button>
+                <button id="ocrDocument" type="button">本地文字识别</button>
+                <span id="reviewHint"></span>
+              </div>
+              </div></div>
+            </article>
+          </div>
+        </aside>
       </div>
-
-
-        <section class="panel documents-panel" aria-labelledby="documentsTitle">
-          <div class="panel-heading"><div><h3 id="documentsTitle">当前课题资料</h3><p>选择一份资料，查看内容、来源和确认状态。</p></div><span id="memoryCount" class="tag">0 条课题笔记</span><input id="docSearch" type="search" placeholder="搜索资料标题" aria-label="搜索资料标题" /><select id="docStatusFilter" aria-label="按状态筛选"><option value="all">全部</option><option value="pending">待确认</option><option value="approved">已确认</option><option value="deleted">回收站</option></select></div>
-          <div class="document-layout">
-            <div id="documentList" class="document-list"><p class="empty">暂无资料。上传后只会进入待确认状态。</p></div>
-            <div id="libraryPreviewMount" class="preview-mount">
-              <article id="documentPreview" class="document-preview" hidden>
-                <div class="preview-heading"><div><h4 id="documentTitle" tabindex="-1"></h4><p id="documentInfo"></p></div><span id="documentStatus" class="status-badge"></span></div>
-                <div id="noteTrust" class="note-trust" hidden></div>
-                <div id="paperWorkspace" class="paper-workspace"><div id="paperSourcePane" class="paper-source" hidden><p id="highlightStatus" role="status">选择字段查看对应原文。</p><img id="highlightImage" alt="原文高亮页面" hidden><iframe id="pdfPreview" class="pdf-preview" title="原始 PDF 预览" hidden></iframe><pre id="paperText" class="preview-content" hidden></pre></div><div class="paper-details">
-                <div class="tabs" role="tablist" aria-label="资料内容">
-                  <button class="tab" id="tab-analysis" data-tab="analysis" role="tab" aria-controls="previewPanel" tabindex="-1" aria-selected="false" type="button">核心内容</button>
-                  <button class="tab active" id="tab-source" data-tab="source" role="tab" aria-controls="previewPanel" aria-selected="true" type="button">原文</button>
-                  <button class="tab" id="tab-sources" data-tab="sources" role="tab" aria-controls="previewPanel" tabindex="-1" aria-selected="false" type="button">来源</button>
-                </div>
-                <details id="diagnostics" class="diagnostics"><summary>诊断与原始输出</summary><div class="diagnostic-actions"><button data-tab="parsed" type="button">解析结果</button><button data-tab="raw" type="button">原始模型输出</button></div></details>
-                <div id="previewPanel" role="tabpanel" aria-labelledby="tab-source"><pre id="previewContent" class="preview-content" tabindex="0"></pre>
-                <section id="analysisReviewQueue" class="analysis-review-queue" hidden aria-label="需要核对的字段"></section>
-                <div id="analysisEditor" class="analysis-editor" hidden></div></div>
-                <details id="paperQuestionPanel"><summary>课题问答</summary><p>检索当前课题中已确认的资料；未确认的资料不会参与回答。</p><form id="paperQuestionForm"><label for="paperQuestion">你的问题</label><textarea id="paperQuestion" rows="2" required placeholder="例如：这篇论文使用了什么方法？"></textarea><button type="submit">查找依据</button></form><div id="paperQuestionResult" role="status"></div></details>
-                <div class="review-actions">
-                  <button id="approveDocument" class="primary" type="button">确认并保存</button>
-                  <button id="rejectDocument" class="danger" type="button">不保存这份资料</button>
-                  <button id="analyzeDocument" type="button">重新分析</button>
-                  <button id="saveAnalysis" type="button">保存字段修正</button>
-                  <button id="ocrDocumentOnline" type="button">DeepSeek 在线文字识别</button>
-                  <button id="ocrDocument" type="button">本地文字识别</button>
-                  <span id="reviewHint"></span>
-                </div>
-                </div></div>
-              </article>
-            </div>
-          </div>
-        </section>
       <div id="chatView" data-view="chat" hidden>
         <section class="panel chat-panel" aria-labelledby="chatTitle">
-          <div class="panel-heading"><div><h3 id="chatTitle">基于当前课题提问</h3><p>只使用已经确认的资料；回答附来源，没有依据时会明确说明。</p></div><span id="conversationLabel" class="tag">尚未开始</span></div>
+          <div class="panel-heading"><div><h3 id="chatTitle">提问</h3><p>只使用已经确认的资料；回答附来源，没有依据时会明确说明。</p></div><span id="conversationLabel" class="tag">尚未开始</span></div>
           <div class="chat-workspace">
             <div class="chat-main">
-          <details class="scope-settings"><summary>检索范围</summary><div class="scope-card"><p id="scopeDescription">尚未选择课题</p><label class="scope-collection">知识库<select id="chatCollectionSelect" class="composer-select" aria-label="按知识库检索"><option value="">全部资料库</option></select></label><div id="crossProjectList"></div><button id="saveSharedScope" type="button" class="quiet-button">保存为默认共享资料库</button><p id="paperScopeHint" hidden>只在这些资料内检索（可选，最多 5 份）</p><div id="paperScopeList"></div></div></details>
+          <div class="chat-scope-bar"><p id="scopeDescription">尚未选择课题</p><label class="scope-collection">资料范围<select id="chatCollectionSelect" class="composer-select" aria-label="按知识库检索"><option value="">全部知识库</option></select></label><details class="scope-settings"><summary>高级筛选</summary><div class="scope-card"><div id="crossProjectList"></div><button id="saveSharedScope" type="button" class="quiet-button">将当前跨课题范围保存为默认</button><p id="paperScopeHint" hidden>只在这些资料内检索（可选，最多 5 份）</p><div id="paperScopeList"></div></div></details></div>
           <details id="conversationHistory" class="conversation-history"><summary>历史会话</summary><div id="conversationList" class="conversation-list"></div></details>
           <div id="chatLog" class="chat-log" role="log" aria-live="polite"><p class="empty">可以从“这篇资料采用了什么方法，依据在哪里？”开始。</p></div>
+          <p id="chatPending" class="chat-pending" role="status" hidden>正在等待回答…</p>
           <p id="chatDataGuard" class="chat-data-guard" hidden>当前课题还没有已确认资料，提问前请先上传并确认。<button id="chatDataGuardGo" type="button">去上传资料</button></p>
           <form id="chatForm" class="chat-form">
             <label for="question">你的问题</label>
             <textarea id="question" rows="3" required placeholder="例如：这篇论文的核心方法是什么？请给出原文依据。"></textarea>
             <div class="chat-options">
-              <select id="provider" class="composer-select" aria-label="回答方式"><option value="local">原文依据</option><option value="rag">本地生成</option><option value="external">在线生成</option></select>
+              <select id="provider" class="composer-select" aria-label="回答方式"><option value="local">原文摘录（不生成）</option><option value="external">在线 AI</option></select>
               <select id="modelId" class="composer-select" aria-label="在线模型" hidden></select>
-              <details class="composer-advanced"><summary>保密</summary><select id="queryLevel" class="composer-select" aria-label="保密级别"><option value="L1">公开</option><option value="L2" selected>内部</option><option value="L3">保密</option></select></details>
+              <details class="composer-advanced"><summary>隐私与外发</summary><select id="queryLevel" class="composer-select" aria-label="保密级别"><option value="L1" selected>公开</option><option value="L2">内部</option><option value="L3">保密</option></select></details>
               <button id="sendQuestion" class="primary" type="submit">提问</button>
             </div>
-            <p class="chat-privacy-note">在线生成会先把问题发给所选模型；每次外发前都会列出具体内容，确认后才会发送。</p>
+            <p id="chatPrivacyNote" class="chat-privacy-note">在线 AI 会先把问题发给所选模型；每次外发前都会列出具体内容，确认后才会发送。</p>
           </form>
-          <button id="addOpenQuestion" type="button" class="quiet-button">将当前问题加入未解决问题</button>
+          <button id="addOpenQuestion" type="button" class="quiet-button" hidden>将当前问题加入未解决问题</button>
             </div>
-            <aside class="evidence-pane" aria-label="证据与原文">
+            <aside id="evidencePane" class="evidence-pane" aria-label="证据与原文" hidden>
               <h3>证据与原文</h3>
               <div id="evidenceContent"><p class="empty">点击来源查看证据与原文；点"定位并高亮"可在本页核对。</p></div>
             </aside>
@@ -295,13 +292,14 @@
         <section class="panel chat-panel" aria-labelledby="discussionTitle">
           <div class="panel-heading discussion-heading"><div><h3 id="discussionTitle">对话</h3><p>随便聊，不保证依据；需要论文证据请用课题问答。</p></div><button id="newDiscussionButton" type="button" class="quiet-button">新讨论</button></div>
           <details id="discussionHistory" class="conversation-history"><summary>历史讨论与问答</summary><div id="discussionList" class="conversation-list"></div></details>
-          <div id="discussionLog" class="chat-log" role="log" aria-live="polite"><p class="empty">可以从"帮我理清这个问题的研究思路"开始。</p></div>
+          <div id="discussionLog" class="chat-log" role="log" aria-live="polite"><p class="empty">无需上传资料，直接在下方输入即可聊天。这里不会读取你的论文。</p></div>
+          <div id="discussionPending" class="discussion-pending" role="status" hidden><span id="discussionPendingText">正在等待模型响应…</span><button id="stopDiscussion" class="quiet-button" type="button">停止等待</button></div>
           <form id="discussionForm" class="chat-form">
             <label for="discussionInput">你的问题</label>
             <textarea id="discussionInput" rows="3" required placeholder="例如：帮我把这个研究问题拆成几个可验证的假设"></textarea>
             <div class="chat-options">
               <label class="composer-toggle"><input id="useResearchDocs" type="checkbox" />使用课题资料</label><select id="discussionDocScope" class="composer-select" aria-label="选择资料" hidden><option value="">全部资料</option></select><select id="discussionModel" class="composer-select" aria-label="在线模型"></select>
-              <details class="composer-advanced"><summary>保密</summary><select id="discussionLevel" class="composer-select" aria-label="保密级别"><option value="L1">公开</option><option value="L2" selected>内部</option></select></details>
+              <details class="composer-advanced"><summary id="discussionLevelSummary">公开</summary><select id="discussionLevel" class="composer-select" aria-label="保密级别"><option value="L1" selected>公开</option><option value="L2">内部</option></select></details>
               <button id="sendDiscussion" class="primary" type="submit">发送</button>
             </div>
           </form>

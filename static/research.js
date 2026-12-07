@@ -1,6 +1,6 @@
 const VIEW_CONTENT = {
   home: ["科研工作台", "工作台", "导入资料、提问、写作，或查看下一步建议。"],
-  library: ["你的研究资料", "资料库", "导入、阅读并整理当前课题的资料。"],
+  library: ["你的研究资料", "资料库", "按知识库管理文档、元数据与检索，确认启用后再用于问答。"],
   chat: ["可信回答", "课题问答", "只根据你确认过的资料回答，并回到原文核对。"],
   writing: ["写作与辅助", "写作与辅助", "论文段落、审稿回复、对比表、邮件通知与实验设想。"],
   discussion: ["对话", "对话", "随便聊，不保证依据；需要论文证据时请使用课题问答。"],
@@ -10,6 +10,9 @@ const initialView = window.location.hash.slice(1);
 const state = {
   projects: [],
   projectId: "",
+  collections: [],
+  collectionId: "",
+  libraryTab: "documents",
   documents: [],
   document: null,
   paperScope: new Set(),
@@ -17,9 +20,12 @@ const state = {
   lastChatBody: null,
   discussion: [],
   discussionId: "",
+  discussionAbort: null,
+  discussionStopped: false,
   conversationId: "",
   previewTab: "source",
   pendingChat: null,
+  pendingChatTasks: new Set(),
   generation: null,
   view: Object.hasOwn(VIEW_CONTENT, initialView) ? initialView : "discussion",
   tasks: new Map(),
@@ -107,6 +113,17 @@ function updateTaskCount() {
   $("taskCount").parentElement.classList.toggle("running", count > 0);
 }
 
+function updateChatPending() {
+  const count = state.pendingChatTasks.size;
+  $("chatPending").hidden = count === 0;
+  $("chatPending").textContent = count > 1 ? `正在等待 ${count} 个问题的回答…` : "正在检索资料并等待回答…";
+}
+
+function trackPendingChatTask(taskId) {
+  state.pendingChatTasks.add(taskId);
+  updateChatPending();
+}
+
 async function refreshTasks() {
   const result = await api("/api/research/tasks");
   state.persistedTasks = result.items;
@@ -115,6 +132,10 @@ async function refreshTasks() {
   for (const task of state.asyncTasks) {
     const watch = state.watchingTasks.get(task.id);
     if (!watch || (task.project_id && task.project_id !== state.projectId) || !['completed', 'failed', 'cancelled', 'unknown', 'awaiting_approval', 'needs_clarification'].includes(task.status)) continue;
+    if (watch.origin === 'chat') {
+      state.pendingChatTasks.delete(task.id);
+      updateChatPending();
+    }
     state.watchingTasks.delete(task.id);
     if (watch.origin === 'chat' && (watch.conversationId || '') !== state.conversationId) {
       toast('先前的问答已有结果，请在任务中心查看');
@@ -130,10 +151,17 @@ async function refreshTasks() {
     else if (task.status === 'completed' && ['upload', 'arxiv_import', 'github_import', 'webpage_import'].includes(task.kind)) {
       const doc = task.result.document || task.result;
       if (doc.id) await loadDocuments(doc.id);
-      if (!offerIndexApproval(task.result)) toast('资料已导入并出现在当前课题列表；仍需核对确认');
+      await loadCollections();
+      if (!offerIndexApproval(task.result)) toast('资料已导入并出现在当前知识库；核对并确认启用后才会参与检索');
     }
     else if (task.status === 'completed' && ['arxiv_search', 'restore_preview', 'restore_confirm', 'backup_full', 'backup_light'].includes(task.kind)) { toast('任务已完成，可在任务中心查看结果'); }
     else if (task.status === 'completed' && task.kind === 'generation') { state.generation = task.result; renderGeneration(); const panel = $('generationForm').closest('details'); if (panel) panel.open = true; }
+    else if (['failed', 'cancelled', 'unknown'].includes(task.status) && watch.origin === 'chat') {
+      const message = task.status === 'cancelled' ? "本次问答已取消，没有生成回答。"
+        : task.status === 'unknown' ? `本次在线请求的结果未知：${task.error || '请求可能已发出，但系统没有拿到可核验的回答'}。为避免重复外发，本次不自动重试；请稍后手动重试，或改用“原文摘录”。`
+          : `本次问答未完成：${task.error || '请稍后重试，或改用“原文摘录”查看资料依据。'}`;
+      addMessage('assistant', message, [], 'task-error-v1', task.request.message);
+    }
     else if (task.status !== 'completed') toast(`任务${task.status === 'cancelled' ? '已停止' : '未完成'}：${task.error || '请查看任务中心'}`);
   }
   const completedItem = result.items.flatMap(task => task.items).find(item => item.status === 'pending_review' && item.document_id === state.document?.id && !state.refreshedBatchItems.has(item.id));
@@ -276,8 +304,8 @@ function applyLocalMode() {
   if ($('provider').value === 'rag' && !generationReady) {
     $('provider').value = $('modelId').children.length ? 'external' : 'local';
   }
-  if ($('queryLevel').value === 'L3' && $('provider').value === 'external' && generationReady) $('provider').value = 'rag';
-  $('modelId').hidden = $('provider').value !== 'external';
+  if ($('queryLevel').value === 'L3' && $('provider').value === 'external') $('provider').value = 'local';
+  renderProviderControls();
   const semantic = $('chunkingStrategy').querySelector?.('option[value="semantic"]');
   if (semantic) semantic.disabled = !mode.semantic_chunking_available;
   if ($('chunkingStrategy').value === 'semantic' && !mode.semantic_chunking_available) $('chunkingStrategy').value = 'auto';
@@ -423,7 +451,10 @@ function renderCrossProjects() {
   const container = $("crossProjectList");
   container.replaceChildren();
   const others = state.projects.filter((item) => item.id !== state.projectId);
-  $("scopeDescription").textContent = state.projectId ? "默认仅检索当前课题；勾选才会跨课题。" : "尚未选择课题";
+  const currentProject = state.projects.find(item => item.id === state.projectId);
+  $("scopeDescription").textContent = currentProject ? `当前课题：${currentProject.name}` : "尚未选择课题";
+  $("crossProjectList").hidden = !others.length;
+  $("saveSharedScope").hidden = !others.length;
   for (const project of others) {
     const label = document.createElement("label");
     const checkbox = document.createElement("input");
@@ -445,7 +476,10 @@ function renderPaperScope() {
   const container = $("paperScopeList");
   if (!container) return;
   container.replaceChildren();
-  const approved = state.documents.filter((doc) => doc.status === "approved");
+  const collectionId = $("chatCollectionSelect")?.value || "";
+  const approved = state.documents.filter(doc => doc.status === "approved" && (!collectionId || doc.collection_id === collectionId));
+  const approvedIds = new Set(approved.map(doc => doc.id));
+  for (const id of state.paperScope) if (!approvedIds.has(id)) state.paperScope.delete(id);
   for (const doc of approved) {
     const label = document.createElement("label");
     const checkbox = document.createElement("input");
@@ -520,7 +554,7 @@ async function refreshProjects(preferredId = "") {
     state.projectId = state.projects[0]?.id || "";
   }
   if (!state.projects.length) {
-    $("notice").textContent = "第一次使用：先新建课题，再上传一篇公开资料；系统分析后，只需核对并确认要保存的内容。";
+    $("notice").textContent = "第一次使用：可以直接对话；需要论文依据时，再新建课题、上传资料并确认启用。";
     $("notice").hidden = false;
   } else if (state.projectId) {
     $("notice").hidden = true;
@@ -541,7 +575,8 @@ function renderView() {
   $("viewEyebrow").textContent = eyebrow;
   $("viewTitle").textContent = title;
   $("viewDescription").textContent = description;
-  $("batchPending").hidden = state.view !== "library";
+  $("batchPending").hidden = state.view !== "library" || !state.collectionId;
+  if (state.view !== "library") closeDocumentDrawer();
   $("newConversationButton").hidden = state.view !== "chat";
   $("refreshGovernance").hidden = state.view !== "data";
   const mount = $("libraryPreviewMount");
@@ -553,6 +588,7 @@ function renderView() {
 
 function setConversation(id, persist = true) {
   state.conversationId = id || "";
+  $("evidencePane").hidden = true;
   $("conversationLabel").textContent = id ? `会话 ${id.slice(0, 12)}…` : "新会话（发送问题后创建）";
   if (!persist) return;
   try {
@@ -670,6 +706,9 @@ async function selectProject(projectId) {
   state.projectId = projectId;
   setConversation("", false);
   state.document = null;
+  state.collectionId = "";
+  state.collections = [];
+  closeDocumentDrawer();
   state.documents = [];
   state.paperScope.clear();
   state.allowAllDocuments = false;
@@ -719,11 +758,21 @@ function renderDocumentList() {
   const filter = $("docStatusFilter")?.value || "all";
   const list = $("documentList");
   list.replaceChildren();
-  if (!state.documents.length) list.innerHTML = '<p class="empty">暂无资料。上传后只会进入待确认状态。</p>';
+  const scopedDocuments = state.documents.filter(item => !state.collectionId || item.collection_id === state.collectionId);
   const search = ($("docSearch")?.value || "").trim().toLowerCase();
-  for (const doc of state.documents.filter(item => (filter === "all" || item.status === filter) && (!search || item.title.toLowerCase().includes(search)))) list.append(documentButton(doc));
+  const visibleDocuments = scopedDocuments.filter(item => {
+    const metadataText = Object.values(item.metadata || {}).flat().join(" ").toLowerCase();
+    return (filter === "all" || item.status === filter) && (!search || item.title.toLowerCase().includes(search) || metadataText.includes(search));
+  });
+  if (!visibleDocuments.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = scopedDocuments.length ? "没有符合当前筛选条件的资料。" : "这个知识库还没有资料，可从上方“上传或导入资料”添加。";
+    list.append(empty);
+  }
+  for (const doc of visibleDocuments) list.append(documentButton(doc));
 
-  const pending = state.documents.filter((doc) => doc.status === "pending");
+  const pending = scopedDocuments.filter((doc) => doc.status === "pending");
   const processing = pending.filter(doc => doc.processing_status === "processing" || ["pending", "processing"].includes(doc.analysis_status));
   const actionRequired = pending.filter(doc => doc.processing_status === "needs_ocr" || doc.processing_status === "failed" || doc.analysis_status === "failed");
   const actionable = pending.filter(doc => !processing.includes(doc) && !actionRequired.includes(doc));
@@ -770,11 +819,14 @@ async function loadDocuments(preferredId = "", preferredTab = "") {
   if (sequence !== documentLoadSequence || state.projectId !== requestedProject) return;
   const candidates = state.documents;
   const requestedId = preferredId || (state.document && state.document.id);
-  const selected = (candidates.find((doc) => doc.id === requestedId) || candidates[0]);
+  const selected = candidates.find((doc) => doc.id === requestedId);
   state.document = null;
   renderDocumentList();
   if (selected) await openDocument(selected.id, preferredTab);
-  else $("documentPreview").hidden = true;
+  else {
+    $("documentPreview").hidden = true;
+    closeDocumentDrawer();
+  }
 }
 
 async function openDocument(documentId, preferredTab = "") {
@@ -791,6 +843,8 @@ async function openDocument(documentId, preferredTab = "") {
   state.previewTab = preferredTab || (hasStructured ? "analysis" : "source");
   renderDocumentList();
   renderPreview();
+  $("documentDrawer").hidden = false;
+  $("documentDrawerBackdrop").hidden = false;
 }
 
 const ANALYSIS_FIELDS = [
@@ -1099,6 +1153,65 @@ function renderNoteTrust(doc) {
   box.hidden = false;
 }
 
+function renderDocumentMetadata(doc) {
+  const system = $("documentSystemMetadata");
+  system.replaceChildren();
+  const typeLabels = {paper: "论文", tutorial: "普通资料 / 教程", repository: "仓库资料", research_note: "课题笔记"};
+  const values = [
+    `原始文件：${doc.original_filename || doc.title}`,
+    `资料类型：${typeLabels[doc.document_type] || doc.document_type || "普通资料"}`,
+    `确认状态：${statusLabel(doc.status)}`,
+    `保密级别：${confidentialityLabel(doc.confidentiality)}`,
+    `内容版本：v${doc.version}`,
+    `最近更新：${doc.updated_at || doc.created_at || "—"}`,
+  ];
+  for (const value of values) {
+    const item = document.createElement("span");
+    item.textContent = value;
+    system.append(item);
+  }
+  const container = $("documentMetadataFields");
+  container.replaceChildren();
+  const fields = currentCollection()?.metadata_fields || [];
+  if (!fields.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "当前知识库还没有自定义字段，可在知识库“元数据”页添加。";
+    container.append(empty);
+    $("saveDocumentMetadata").hidden = true;
+    return;
+  }
+  $("saveDocumentMetadata").hidden = false;
+  for (const field of fields) {
+    const label = document.createElement("label");
+    label.textContent = field.name;
+    let input;
+    if (field.type === "select") {
+      input = document.createElement("select");
+      const blank = document.createElement("option");
+      blank.value = "";
+      blank.textContent = "未设置";
+      input.append(blank);
+      for (const optionValue of field.options || []) {
+        const option = document.createElement("option");
+        option.value = optionValue;
+        option.textContent = optionValue;
+        input.append(option);
+      }
+    } else {
+      input = document.createElement("input");
+      input.type = field.type === "number" ? "number" : field.type === "date" ? "date" : "text";
+      if (field.type === "multi_select") input.placeholder = (field.options || []).join("，") || "多个值用逗号分隔";
+    }
+    input.dataset.metadataName = field.name;
+    input.dataset.metadataType = field.type;
+    const currentValue = doc.metadata?.[field.name];
+    input.value = Array.isArray(currentValue) ? currentValue.join(", ") : (currentValue ?? "");
+    label.append(input);
+    container.append(label);
+  }
+}
+
 function renderPreview() {
   const doc = state.document;
   if (!doc) { $("documentPreview").hidden = true; return; }
@@ -1113,7 +1226,7 @@ function renderPreview() {
   for (const tab of document.querySelectorAll("[data-tab]")) {
     const active = tab.dataset.tab === state.previewTab;
     tab.classList.toggle("active", active);
-    if (tab.getAttribute("role") === "tab") { tab.setAttribute("aria-selected", String(active)); tab.tabIndex = active || (!['analysis', 'source', 'sources'].includes(state.previewTab) && tab.dataset.tab === 'source') ? 0 : -1; }
+    if (tab.getAttribute("role") === "tab") { tab.setAttribute("aria-selected", String(active)); tab.tabIndex = active || (!['analysis', 'source', 'sources', 'metadata'].includes(state.previewTab) && tab.dataset.tab === 'source') ? 0 : -1; }
   }
   $("diagnostics").open = state.previewTab === "parsed" || state.previewTab === "raw";
   const content = state.previewTab === "source" ? doc.source_text
@@ -1122,12 +1235,13 @@ function renderPreview() {
         : state.previewTab === "raw" ? (doc.raw_model_output || "没有原始模型输出")
           : JSON.stringify(doc.sources, null, 2);
   $("previewContent").textContent = content;
-  if (["analysis", "source", "sources"].includes(state.previewTab)) { $("previewPanel").setAttribute("aria-labelledby", `tab-${state.previewTab}`); $("previewPanel").removeAttribute("aria-label"); }
+  if (["analysis", "source", "sources", "metadata"].includes(state.previewTab)) { $("previewPanel").setAttribute("aria-labelledby", `tab-${state.previewTab}`); $("previewPanel").removeAttribute("aria-label"); }
   else { $("previewPanel").removeAttribute("aria-labelledby"); $("previewPanel").setAttribute("aria-label", state.previewTab === "raw" ? "原始模型输出" : "解析结果"); }
   $("previewContent").contentEditable = "false";
   const editingAnalysis = state.previewTab === "analysis" && doc.document_type === "paper" && doc.status === "pending";
   const isPaper = doc.document_type === "paper";
-  $("paperQuestionPanel").hidden = !isPaper;
+  const editingMetadata = state.previewTab === "metadata";
+  $("paperQuestionPanel").hidden = !isPaper || editingMetadata;
   if (state.paperQuestionDocument !== doc.id) {
     state.paperQuestionDocument = doc.id;
     $("paperQuestionResult").replaceChildren();
@@ -1135,20 +1249,22 @@ function renderPreview() {
     $("paperQuestionPanel").open = false;
   }
   const showingPdf = doc.original_filename.toLowerCase().endsWith(".pdf");
-  $("paperSourcePane").hidden = !isPaper && !showingPdf;
-  $("paperWorkspace").classList.toggle("is-paper", isPaper);
-  $("paperText").hidden = !isPaper || showingPdf;
+  $("paperSourcePane").hidden = editingMetadata || (!isPaper && !showingPdf);
+  $("paperWorkspace").classList.toggle("is-paper", isPaper && !editingMetadata);
+  $("paperText").hidden = editingMetadata || !isPaper || showingPdf;
   if (isPaper && !showingPdf) $("paperText").textContent = doc.source_text;
   $("highlightImage").hidden = true;
   $("highlightStatus").textContent = "选择字段查看对应原文。";
   const readingAnalysis = state.previewTab === "analysis" && isPaper && doc.status !== "pending";
-  $("previewContent").hidden = editingAnalysis || readingAnalysis || (showingPdf && state.previewTab === "source");
-  $("pdfPreview").hidden = !showingPdf || (!isPaper && state.previewTab !== "source");
+  $("previewContent").hidden = editingMetadata || editingAnalysis || readingAnalysis || (showingPdf && state.previewTab === "source");
+  $("pdfPreview").hidden = editingMetadata || !showingPdf || (!isPaper && state.previewTab !== "source");
   if (showingPdf) $("pdfPreview").src = `/api/research/documents/${doc.id}/source-file`;
-  $("analysisEditor").hidden = !editingAnalysis && !readingAnalysis;
+  $("analysisEditor").hidden = editingMetadata || (!editingAnalysis && !readingAnalysis);
   $("analysisReviewQueue").hidden = !editingAnalysis;
   if (editingAnalysis) { renderAnalysisEditor(doc); renderAnalysisReviewQueue(doc); }
   else if (readingAnalysis) renderConfirmedAnalysis(doc);
+  $("documentMetadataForm").hidden = !editingMetadata;
+  if (editingMetadata) renderDocumentMetadata(doc);
   $("saveAnalysis").hidden = !editingAnalysis;
   const pending = doc.status === "pending";
   const ready = doc.processing_status === "ready" && (doc.document_type !== "paper" || doc.analysis_status === "ready");
@@ -1157,10 +1273,16 @@ function renderPreview() {
   $("rejectDocument").hidden = !pending;
   $("approveDocument").disabled = !pending || !ready;
   $("rejectDocument").disabled = !pending;
+  $("convertToTutorial").hidden = !pending || doc.document_type !== "paper";
   $("analyzeDocument").hidden = doc.document_type !== "paper" || doc.analysis_status === "ready" || doc.processing_status !== "ready";
   $("ocrDocument").hidden = doc.processing_status !== "needs_ocr";
   $("ocrDocumentOnline").hidden = doc.processing_status !== "needs_ocr" || doc.confidentiality === "L3" || !state.capabilities?.online_services?.ocr?.configured;
-  $("reviewHint").textContent = pending ? `确认前不会进入检索或正式课题知识。${ready ? "当前可以确认。" : quarantined ? "部分候选已隔离；请对照原文复核并保存修正，再确认入库。" : "请先完成文字识别和结构化分析。"}` : "";
+  const blockedReason = quarantined
+    ? `还有 ${(doc.analysis?.suspicious || []).filter(item => item.startsWith("已隔离：")).length} 个隔离字段待处理，请到“核心内容”逐项修正或舍弃并保存。`
+    : doc.processing_status !== "ready" ? "文字识别或文档解析尚未完成，请先完成处理。"
+      : doc.document_type === "paper" && doc.analysis_status !== "ready" ? "论文结构化分析尚未完成，请先等待分析或重新分析。" : "";
+  $("approveDocument").title = blockedReason;
+  $("reviewHint").textContent = pending ? `确认启用前不会参与检索。${ready ? "内容和元数据核对后即可启用。" : blockedReason}` : "";
 }
 
 async function review(approved) {
@@ -1170,8 +1292,9 @@ async function review(approved) {
     method: "POST",
     body: JSON.stringify({ expected_version: doc.version, approved }),
   });
-  toast(approved ? "已写入当前课题的正式记忆" : "已拒绝，未写入正式记忆");
+  toast(approved ? "已确认启用，资料现在可以参与问答检索" : "已拒绝，未写入正式记忆");
   await loadDocuments(result.id);
+  await loadCollections();
 }
 
 async function analyzeCurrentDocument() {
@@ -1282,6 +1405,7 @@ function appendNoteSaver(container, content, question = "", sources = [], modelI
 function answerChannelLabel(model) {
   if (model === "local-extractive-v1") return "原文摘录，未调用生成模型";
   if (model === "local-no-evidence-v1") return "无证据提示，未调用模型";
+  if (model === "task-error-v1") return "问答未完成";
   if (model.startsWith("external:")) return `在线生成：${model.slice(9)}`;
   if (model.startsWith("local-rag:")) return `本地生成：${model.slice(10)}`;
   return model;
@@ -1360,6 +1484,7 @@ function addMessage(role, content, sources = [], model = "", question = "", quer
 }
 
 function showEvidence(source, question = "") {
+  $("evidencePane").hidden = false;
   const pane = $("evidenceContent");
   pane.replaceChildren();
   const title = document.createElement("h4");
@@ -1731,7 +1856,7 @@ $("projectForm").addEventListener("submit", async (event) => {
     await refreshProjects(project.id);
     await selectProject(project.id);
     await switchView("library");
-    toast("课题已创建，先上传并确认一份资料，就可以开始提问");
+    toast("课题已创建，可以直接对话；需要论文依据时，再上传并确认资料");
   } catch (error) { toast(error.message); }
   finally { setBusy(form, false); }
 });
@@ -1831,9 +1956,24 @@ $("uploadForm").addEventListener("submit", async (event) => {
 $("approveDocument").addEventListener("click", () => review(true).catch((error) => toast(error.message)));
 $("rejectDocument").addEventListener("click", () => review(false).catch((error) => toast(error.message)));
 $("analyzeDocument").addEventListener("click", analyzeCurrentDocument);
+$("convertToTutorial").addEventListener("click", async () => {
+  if (!state.document) return;
+  try {
+    const result = await api(`/api/research/documents/${state.document.id}/document-type`, {
+      method: "POST", body: JSON.stringify({expected_version: state.document.version, document_type: "tutorial"}),
+    });
+    await loadDocuments(result.id, "source");
+    toast("已改为普通资料审核，无需完成论文结构化字段");
+  } catch (error) { toast(error.message); }
+});
 $("saveAnalysis").addEventListener("click", saveAnalysisCorrection);
 $("ocrDocument").addEventListener("click", () => ocrCurrentDocument(false));
 $("ocrDocumentOnline").addEventListener("click", () => ocrCurrentDocument(true));
+$("documentDrawerClose").addEventListener("click", closeDocumentDrawer);
+$("documentDrawerBackdrop").addEventListener("click", closeDocumentDrawer);
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !$("documentDrawer").hidden) closeDocumentDrawer();
+});
 for (const tab of document.querySelectorAll("[data-tab]")) {
   tab.addEventListener("click", () => { state.previewTab = tab.dataset.tab; renderPreview(); });
 }
@@ -1851,13 +1991,18 @@ for (const tab of previewTabs) {
   });
 }
 
-$("provider").addEventListener("change", () => { $("modelId").hidden = $("provider").value !== "external"; });
+function renderProviderControls() {
+  const online = $("provider").value === "external";
+  $("modelId").hidden = !online;
+  $("chatPrivacyNote").hidden = !online;
+}
+$("provider").addEventListener("change", renderProviderControls);
 $("queryLevel").addEventListener("change", () => {
   if ($("queryLevel").value === "L3" && $("provider").value === "external") {
-    $("provider").value = "rag";
-    $("modelId").hidden = true;
-    toast("保密资料只使用本地处理，不会调用在线模型");
+    $("provider").value = "local";
+    toast("保密资料仅提供原文摘录，不会调用在线 AI");
   }
+  renderProviderControls();
 });
 $("newConversationButton").addEventListener("click", () => {
   setConversation("");
@@ -1901,8 +2046,9 @@ $("chatForm").addEventListener("submit", async (event) => {
   try {
     const task = await api(`/api/research/projects/${state.projectId}/chat-tasks`, {method:'POST', body: JSON.stringify(body)});
     state.watchingTasks.set(task.id, {origin:'chat', conversationId: body.conversation_id || ''});
+    trackPendingChatTask(task.id);
     await refreshTasks();
-    toast('问题已提交，可在任务中心查看进度和结果');
+    toast('问题已提交，正在等待回答');
   }
   catch (error) {
     addMessage("assistant", `请求未完成：${error.message}。未声称外发或写入成功。`);
@@ -1975,8 +2121,9 @@ function renderCandidates(candidates) {
     const button = document.createElement('button'); button.textContent = '选择并下载此版本';
     button.addEventListener('click', async () => {
       button.disabled = true;
+      if (!state.collectionId) { toast("请先选择知识库"); button.disabled = false; return; }
       try {
-        const task = await api(`/api/research/projects/${state.projectId}/source-tasks/arxiv/import`, {method:'POST', body:JSON.stringify({arxiv_id:candidate.arxiv_id, version:candidate.version, confidentiality:'L1'})});
+        const task = await api(`/api/research/projects/${state.projectId}/source-tasks/arxiv/import`, {method:'POST', body:JSON.stringify({arxiv_id:candidate.arxiv_id, version:candidate.version, confidentiality:'L1', collection_id:state.collectionId})});
         state.watchingTasks.set(task.id, {origin:'source'}); await refreshTasks(); toast('下载已提交，请在任务中心查看');
       } catch (error) { toast(error.message); } finally { button.disabled = false; }
     });
@@ -1993,10 +2140,11 @@ $('arxivForm').addEventListener('submit', async (event) => {
 });
 $('githubForm').addEventListener('submit', async (event) => {
   event.preventDefault(); if (!state.projectId) { toast('请先选择课题'); return; }
+  if (!state.collectionId) { toast('请先选择知识库'); return; }
   const form = event.currentTarget; setBusy(form, true);
   try {
     const paths = $('githubPaths').value.split(',').map(item => item.trim()).filter(Boolean);
-    const task = await api(`/api/research/projects/${state.projectId}/source-tasks/github/import`, {method:'POST', body:JSON.stringify({repository:$('githubRepo').value.trim(), paths, confidentiality:'L1'})});
+    const task = await api(`/api/research/projects/${state.projectId}/source-tasks/github/import`, {method:'POST', body:JSON.stringify({repository:$('githubRepo').value.trim(), paths, confidentiality:'L1', collection_id:state.collectionId})});
     state.watchingTasks.set(task.id, {origin:'source'}); await refreshTasks(); toast('导入已提交，请在任务中心查看');
   } catch (error) { toast(error.message); } finally { setBusy(form, false); }
 });
@@ -2278,26 +2426,114 @@ window.researchOpenDocument = async source => {
 start();
 
 
+function appendInlineMarkdown(container, text) {
+  for (const part of text.split(/(\*\*[^*]+\*\*|`[^`\n]+`)/g)) {
+    if (!part) continue;
+    if (part.startsWith("**") && part.endsWith("**")) {
+      const strong = document.createElement("strong");
+      strong.textContent = part.slice(2, -2);
+      container.append(strong);
+    } else if (part.startsWith("`") && part.endsWith("`")) {
+      const code = document.createElement("code");
+      code.textContent = part.slice(1, -1);
+      container.append(code);
+    } else container.append(document.createTextNode(part));
+  }
+}
+
+function renderMarkdown(article, markdown) {
+  article.classList.add("markdown-body");
+  const normalized = markdown.replace(/\r\n?/g, "\n").replace(/[ \t]+(?=\d{1,2}\.\s+\S)/g, "\n");
+  const lines = normalized.split("\n");
+  let paragraph = [];
+  let list = null;
+  let codeBlock = null;
+
+  function flushParagraph() {
+    if (!paragraph.length) return;
+    const p = document.createElement("p");
+    paragraph.forEach((line, index) => {
+      if (index) p.append(document.createElement("br"));
+      appendInlineMarkdown(p, line);
+    });
+    article.append(p);
+    paragraph = [];
+  }
+
+  function flushList() {
+    if (list) article.append(list);
+    list = null;
+  }
+
+  for (const line of lines) {
+    const fence = line.match(/^```/);
+    if (codeBlock) {
+      if (fence) {
+        article.append(codeBlock);
+        codeBlock = null;
+      } else codeBlock.append(document.createTextNode(`${line}\n`));
+      continue;
+    }
+    if (fence) {
+      flushParagraph();
+      flushList();
+      codeBlock = document.createElement("pre");
+      const code = document.createElement("code");
+      codeBlock.append(code);
+      continue;
+    }
+    if (!line.trim()) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+    const heading = line.match(/^(#{1,4})\s+(.+)/);
+    if (heading) {
+      flushParagraph();
+      flushList();
+      const title = document.createElement(heading[1].length <= 2 ? "h4" : "h5");
+      appendInlineMarkdown(title, heading[2]);
+      article.append(title);
+      continue;
+    }
+    const item = line.match(/^\s*([-+*]|\d{1,2}[.)])\s+(.+)/);
+    if (item) {
+      flushParagraph();
+      const ordered = /^\d/.test(item[1]);
+      if (list && list.tagName.toLowerCase() !== (ordered ? "ol" : "ul")) flushList();
+      if (!list) list = document.createElement(ordered ? "ol" : "ul");
+      const entry = document.createElement("li");
+      appendInlineMarkdown(entry, item[2]);
+      list.append(entry);
+      continue;
+    }
+    flushList();
+    paragraph.push(line);
+  }
+  flushParagraph();
+  flushList();
+  if (codeBlock) article.append(codeBlock);
+}
+
 function renderDiscussion() {
   const log = $("discussionLog");
   log.replaceChildren();
   if (!state.discussion.length) {
     const empty = document.createElement("p");
     empty.className = "empty";
-    empty.textContent = "随便聊，不保证依据，也不会读你的论文。想让我读论文？先上传并确认一份资料。";
-    const action = document.createElement("button");
-    action.type = "button";
-    action.textContent = "去上传资料";
-    action.addEventListener("click", () => switchView("library").catch((error) => toast(error.message)));
-    log.append(empty, action);
+    empty.textContent = "无需上传资料，直接在下方输入即可聊天。这里不会读取你的论文。";
+    log.append(empty);
     return;
   }
   for (const item of state.discussion) {
     const article = document.createElement("article");
     article.className = `message ${item.role}`;
-    const text = document.createElement("p");
-    text.textContent = item.content;
-    article.append(text);
+    if (item.role === "assistant") renderMarkdown(article, item.content);
+    else {
+      const text = document.createElement("p");
+      text.textContent = item.content;
+      article.append(text);
+    }
     log.append(article);
   }
   log.scrollTop = log.scrollHeight;
@@ -2336,18 +2572,44 @@ function appendDiscussionAnswer(text) {
   }, 25);
 }
 
+function setDiscussionPending(active, text = "正在等待模型响应…") {
+  $("discussionPending").hidden = !active;
+  $("discussionPendingText").textContent = text;
+}
+
+function stopDiscussionWaiting() {
+  if (!state.discussionAbort) return;
+  state.discussionStopped = true;
+  state.discussionAbort.abort();
+}
+
+$("stopDiscussion").addEventListener("click", stopDiscussionWaiting);
+
+async function performDiscussion(body) {
+  state.discussionStopped = false;
+  state.discussionAbort = new AbortController();
+  setDiscussionPending(true);
+  try {
+    await sendDiscussion(body);
+  } finally {
+    state.discussionAbort = null;
+    setDiscussionPending(false);
+  }
+}
+
 async function sendDiscussion(body) {
   const response = await fetch(`/api/research/projects/${state.projectId}/discussion/stream`, {
     method: "POST", headers: {"Content-Type": "application/json"}, credentials: "same-origin",
-    body: JSON.stringify(body),
+    body: JSON.stringify(body), signal: state.discussionAbort?.signal,
   });
+  if (state.discussionStopped) return;
   const contentType = response.headers.get("Content-Type") || "";
   if (contentType.includes("application/json")) {
     const payload = await response.json();
     const result = payload.data || payload;
     if (result.status === "awaiting_outbound_approval") {
       showApproval(result, body, "", async (approval) => {
-        await sendDiscussion({...body, task_id: result.task_id, approval_id: approval.id});
+        await performDiscussion({...body, task_id: result.task_id, approval_id: approval.id});
       });
       return;
     }
@@ -2372,6 +2634,8 @@ async function sendDiscussion(body) {
       if (!part.startsWith("data: ")) continue;
       const payload = JSON.parse(part.slice(6));
       if (payload.done) { state.discussionId = payload.conversation_id || state.discussionId; continue; }
+      if (state.discussionStopped) return;
+      setDiscussionPending(true, "正在接收回答…");
       state.discussion[index].content += payload.text;
       renderDiscussion();
     }
@@ -2402,8 +2666,13 @@ $("discussionForm").addEventListener("submit", async (event) => {
   };
   const form = event.currentTarget;
   setBusy(form, true);
-  try { await sendDiscussion(body); }
-  catch (error) { toast(error.message); }
+  try { await performDiscussion(body); }
+  catch (error) {
+    if (state.discussionStopped || error.name === "AbortError") {
+      state.discussion.push({role: "assistant", content: "已停止等待。已发送的内容无法撤回；如果服务端已经生成并保存回答，仍可稍后通过“历史讨论与问答”查看。"});
+      renderDiscussion();
+    } else toast(error.message);
+  }
   finally { setBusy(form, false); }
 });
 
@@ -2519,6 +2788,13 @@ for (const button of document.querySelectorAll("[data-home-action]")) {
   button.addEventListener("click", () => switchView(button.dataset.homeAction).catch((error) => toast(error.message)));
 }
 
+function renderDiscussionLevel() {
+  const select = $("discussionLevel");
+  $("discussionLevelSummary").textContent = select.selectedOptions[0]?.textContent || "公开";
+}
+$("discussionLevel").addEventListener("change", renderDiscussionLevel);
+renderDiscussionLevel();
+
 $("newDiscussionButton").addEventListener("click", () => {
   state.discussion = [];
   state.discussionId = "";
@@ -2528,9 +2804,10 @@ $("newDiscussionButton").addEventListener("click", () => {
 $("discWebpageForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!state.projectId) { toast("请先选择课题"); return; }
+  if (!state.collectionId) { toast("请先选择知识库"); return; }
   try {
     const task = await api(`/api/research/projects/${state.projectId}/source-tasks/webpage/import`, {
-      method: "POST", body: JSON.stringify({url: $("discWebpageUrl").value.trim(), confidentiality: "L1"}),
+      method: "POST", body: JSON.stringify({url: $("discWebpageUrl").value.trim(), confidentiality: "L1", collection_id: state.collectionId}),
     });
     state.watchingTasks.set(task.id, {origin: "upload"});
     await refreshTasks();
@@ -2673,6 +2950,7 @@ $("useResearchDocs").addEventListener("change", () => {
   scope.value = current;
 });
 
+$("chatCollectionSelect").addEventListener("change", renderPaperScope);
 $("saveSharedScope").addEventListener("click", async () => {
   if (!state.projectId) return;
   const ids = [...document.querySelectorAll(".cross-project:checked")].map(item => item.value);
@@ -2685,49 +2963,254 @@ $("saveSharedScope").addEventListener("click", async () => {
 });
 
 
+function currentCollection() {
+  return state.collections.find(item => item.id === state.collectionId) || null;
+}
+
+function collectionPayload(collection = currentCollection()) {
+  return {
+    name: $("collectionNameInput")?.value ?? collection?.name ?? "知识库",
+    description: $("collectionDescriptionInput")?.value ?? collection?.description ?? "",
+    tags: $("collectionTagsInput") ? parseTagInput($("collectionTagsInput").value) : (collection?.tags || []),
+    metadata_fields: collection?.metadata_fields || [],
+    chunking_strategy: collection?.chunking_strategy || "auto",
+    chunk_size: collection?.chunk_size || 1600,
+    chunk_overlap: collection?.chunk_overlap || 200,
+    retrieval_mode: collection?.retrieval_mode || "hybrid",
+    top_k: collection?.top_k || 3,
+  };
+}
+
+function parseTagInput(value) {
+  return [...new Set(value.split(/[,，]/).map(item => item.trim()).filter(Boolean))];
+}
+
+function closeDocumentDrawer() {
+  $("documentDrawer").hidden = true;
+  $("documentDrawerBackdrop").hidden = true;
+}
+
+function renderLibraryTabs() {
+  for (const button of document.querySelectorAll("[data-library-tab]")) {
+    const active = button.dataset.libraryTab === state.libraryTab;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+  }
+  for (const panel of document.querySelectorAll("[data-library-panel]")) panel.hidden = panel.dataset.libraryPanel !== state.libraryTab;
+  $("documentsPanel").hidden = !state.collectionId || state.libraryTab !== "documents";
+}
+
+function renderMetadataFieldList() {
+  const list = $("metadataFieldList");
+  list.replaceChildren();
+  const fields = currentCollection()?.metadata_fields || [];
+  if (!fields.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "还没有自定义字段。添加后，每份文档都可以填写这些元数据。";
+    list.append(empty);
+    return;
+  }
+  const typeLabels = {text: "文本", number: "数字", date: "日期", select: "单选", multi_select: "多选"};
+  for (const field of fields) {
+    const row = document.createElement("div");
+    row.className = "metadata-field-row";
+    const name = document.createElement("strong");
+    name.textContent = field.name;
+    const detail = document.createElement("small");
+    detail.textContent = `${typeLabels[field.type] || field.type}${field.options?.length ? ` · ${field.options.join(" / ")}` : ""}`;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "quiet-button";
+    remove.textContent = "移除";
+    remove.addEventListener("click", async () => {
+      if (!window.confirm(`移除字段“${field.name}”的定义？文档中已保存的值不会删除。`)) return;
+      try {
+        await updateCurrentCollection({metadata_fields: fields.filter(item => item.name !== field.name)});
+        toast("元数据字段已移除");
+      } catch (error) { toast(error.message); }
+    });
+    row.append(name, detail, remove);
+    list.append(row);
+  }
+}
+
+function renderCollectionWorkspace() {
+  const collection = currentCollection();
+  $("batchPending").hidden = state.view !== "library" || !collection;
+  $("collectionOverview").hidden = Boolean(collection);
+  $("collectionDetail").hidden = !collection;
+  $("collectionSelect").hidden = !collection;
+  $("libraryOverviewButton").hidden = !collection;
+  $("collectionSelect").value = collection?.id || "";
+  $("uploadGuard").hidden = Boolean(collection);
+  if (collection) {
+    $("collectionProfile").replaceChildren();
+    const title = document.createElement("h3");
+    title.textContent = collection.name;
+    const description = document.createElement("p");
+    description.textContent = collection.description || "尚未填写知识库描述。";
+    const stats = document.createElement("small");
+    stats.textContent = `${collection.document_count || 0} 份文档 · ${collection.approved_count || 0} 已确认 · ${collection.pending_count || 0} 待确认 · TopK ${collection.top_k || 3}`;
+    $("collectionProfile").append(title, description, stats);
+    $("collectionNameInput").value = collection.name;
+    $("collectionDescriptionInput").value = collection.description || "";
+    $("collectionTagsInput").value = (collection.tags || []).join(", ");
+    $("dbChunking").value = collection.chunking_strategy || "auto";
+    $("dbChunkSize").value = collection.chunk_size || 1600;
+    $("dbChunkOverlap").value = collection.chunk_overlap || 200;
+    $("dbRetrievalMode").value = collection.retrieval_mode || "hybrid";
+    $("dbTopK").value = collection.top_k || 3;
+  }
+  renderLibraryTabs();
+  renderMetadataFieldList();
+  renderCollectionCards();
+  renderDocumentList();
+}
+
+function renderCollectionCards() {
+  const cards = $("collectionCards");
+  cards.replaceChildren();
+  if (!state.collections.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "还没有知识库，请先新建。";
+    cards.append(empty);
+    return;
+  }
+  const modeLabels = {hybrid: "混合检索", vector: "向量检索", lexical: "关键词检索"};
+  for (const collection of state.collections) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "collection-card";
+    const title = document.createElement("strong");
+    title.textContent = collection.name;
+    const description = document.createElement("p");
+    description.textContent = collection.description || "添加描述，说明这个知识库适合回答什么问题。";
+    const tags = document.createElement("div");
+    tags.className = "collection-tags";
+    for (const tag of collection.tags || []) {
+      const item = document.createElement("span");
+      item.textContent = tag;
+      tags.append(item);
+    }
+    const mode = document.createElement("small");
+    mode.textContent = `${modeLabels[collection.retrieval_mode] || "混合检索"} · TopK ${collection.top_k || 3}`;
+    const stats = document.createElement("small");
+    stats.textContent = `${collection.document_count || 0} 份文档 · ${collection.pending_count || 0} 待确认 · ${collection.failed_count || 0} 失败`;
+    card.append(title, description, tags, mode, stats);
+    card.addEventListener("click", () => selectCollection(collection.id));
+    cards.append(card);
+  }
+}
+
+function selectCollection(id) {
+  state.collectionId = id || "";
+  state.libraryTab = "documents";
+  closeDocumentDrawer();
+  renderCollectionWorkspace();
+}
+
+async function updateCurrentCollection(changes) {
+  if (!state.collectionId) throw new Error("请先选择知识库");
+  await api(`/api/research/collections/${state.collectionId}`, {
+    method: "PATCH", body: JSON.stringify({...collectionPayload(), ...changes}),
+  });
+  await loadCollections();
+}
+
 $("saveDbSettings").addEventListener("click", async () => {
-  const collectionId = $("collectionSelect").value;
-  if (!collectionId) { toast("请先选择知识库"); return; }
   try {
-    await api(`/api/research/collections/${collectionId}`, {method: "PATCH", body: JSON.stringify({
-      name: $("collectionSelect").selectedOptions[0]?.textContent || "知识库",
+    await updateCurrentCollection({
       chunking_strategy: $("dbChunking").value,
       chunk_size: Number($("dbChunkSize").value || 1600),
       chunk_overlap: Number($("dbChunkOverlap").value || 200),
       retrieval_mode: $("dbRetrievalMode").value,
       top_k: Number($("dbTopK").value || 3),
-    })});
+    });
     $("chunkingStrategy").value = $("dbChunking").value;
-    toast("知识库设置已保存");
+    toast("知识库检索设置已保存");
   } catch (error) { toast(error.message); }
 });
 
-$("collectionSelect").addEventListener("change", async () => {
-  const id = $("collectionSelect").value;
-  if (!id) return;
-  const result = await api(`/api/research/projects/${state.projectId}/collections`);
-  const current = (result.items || []).find(item => item.id === id);
-  if (!current) return;
-  $("dbChunking").value = current.chunking_strategy || "auto";
-  $("dbChunkSize").value = current.chunk_size || 1600;
-  $("dbChunkOverlap").value = current.chunk_overlap || 200;
-  $("dbRetrievalMode").value = current.retrieval_mode || "hybrid";
-  $("dbTopK").value = current.top_k || 3;
+$("collectionSelect").addEventListener("change", () => selectCollection($("collectionSelect").value));
+$("libraryOverviewButton").addEventListener("click", () => selectCollection(""));
+for (const button of document.querySelectorAll("[data-library-tab]")) {
+  button.addEventListener("click", () => { state.libraryTab = button.dataset.libraryTab; renderLibraryTabs(); });
+}
+$("showPendingReview").addEventListener("click", () => {
+  $("docStatusFilter").value = "pending";
+  state.libraryTab = "documents";
+  renderLibraryTabs();
+  renderDocumentList();
+});
+$("saveCollectionProfile").addEventListener("click", async () => {
+  try {
+    await updateCurrentCollection({
+      name: $("collectionNameInput").value.trim(),
+      description: $("collectionDescriptionInput").value.trim(),
+      tags: parseTagInput($("collectionTagsInput").value),
+    });
+    toast("知识库资料已保存");
+  } catch (error) { toast(error.message); }
+});
+$("metadataFieldForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const name = $("metadataFieldName").value.trim();
+  const type = $("metadataFieldType").value;
+  const options = parseTagInput($("metadataFieldOptions").value);
+  const fields = [...(currentCollection()?.metadata_fields || []), {name, type, options}];
+  try {
+    await updateCurrentCollection({metadata_fields: fields});
+    form.reset();
+    toast("元数据字段已添加");
+  } catch (error) { toast(error.message); }
+});
+$("documentMetadataForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (!state.document) return;
+  const metadata = {};
+  for (const input of $("documentMetadataFields").querySelectorAll("[data-metadata-name]")) {
+    const value = input.value.trim();
+    if (input.dataset.metadataType === "multi_select") metadata[input.dataset.metadataName] = parseTagInput(value);
+    else if (input.dataset.metadataType === "number") metadata[input.dataset.metadataName] = value === "" ? "" : Number(value);
+    else metadata[input.dataset.metadataName] = value;
+  }
+  try {
+    const result = await api(`/api/research/documents/${state.document.id}/metadata`, {
+      method: "PATCH", body: JSON.stringify({expected_version: state.document.version, metadata}),
+    });
+    await loadDocuments(result.id, "metadata");
+    await loadCollections();
+    toast("元数据已保存，内容版本与确认状态未改变");
+  } catch (error) { toast(error.message); }
 });
 
 async function loadCollections() {
   const select = $("collectionSelect");
-  if (!state.projectId) { select.replaceChildren(); return; }
+  if (!state.projectId) {
+    state.collections = [];
+    state.collectionId = "";
+    select.replaceChildren();
+    renderCollectionWorkspace();
+    return;
+  }
   const result = await api(`/api/research/projects/${state.projectId}/collections`);
-  const current = select.value;
+  state.collections = result.items || [];
+  if (!state.collections.some(item => item.id === state.collectionId)) state.collectionId = "";
   select.replaceChildren();
-  for (const item of result.items || []) {
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = "选择知识库";
+  select.append(placeholder);
+  for (const item of state.collections) {
     const option = document.createElement("option");
     option.value = item.id;
     option.textContent = item.name;
     select.append(option);
   }
-  if (current && [...select.options].some(option => option.value === current)) select.value = current;
+  select.value = state.collectionId;
   const chatSelect = $("chatCollectionSelect");
   if (chatSelect) {
     const chatCurrent = chatSelect.value;
@@ -2736,34 +3219,42 @@ async function loadCollections() {
     allOption.value = "";
     allOption.textContent = "全部资料库";
     chatSelect.append(allOption);
-    for (const item of result.items || []) {
+    for (const item of state.collections) {
       const option = document.createElement("option");
       option.value = item.id;
       option.textContent = item.name;
       chatSelect.append(option);
     }
-    if ([...chatSelect.options].some(option => option.value === chatCurrent)) chatSelect.value = chatCurrent;
+    if (!chatCurrent || state.collections.some(item => item.id === chatCurrent)) chatSelect.value = chatCurrent;
   }
+  renderCollectionWorkspace();
 }
 
 $("libraryNewProject").addEventListener("click", async () => {
   if (!state.projectId) { toast("请先选择课题"); return; }
-  const input = $("newCollectionName");
-  if (input.hidden) {
-    input.hidden = false;
-    input.focus();
+  const panel = $("collectionCreatePanel");
+  if (panel.hidden) {
+    panel.hidden = false;
+    $("newCollectionName").focus();
     $("libraryNewProject").textContent = "创建";
     return;
   }
-  const name = input.value;
-  if (!name || !name.trim()) { toast("请输入知识库名称"); return; }
+  const name = $("newCollectionName").value.trim();
+  if (!name) { toast("请输入知识库名称"); return; }
   try {
-    const created = await api(`/api/research/projects/${state.projectId}/collections`, {method: "POST", body: JSON.stringify({name: name.trim()})});
-    await loadCollections();
-    if (created?.id) $("collectionSelect").value = created.id;
-    input.value = "";
-    input.hidden = true;
+    const created = await api(`/api/research/projects/${state.projectId}/collections`, {method: "POST", body: JSON.stringify({
+      name,
+      description: $("newCollectionDescription").value.trim(),
+      tags: parseTagInput($("newCollectionTags").value),
+    })});
+    state.collectionId = created.id;
+    state.libraryTab = "documents";
+    $("newCollectionName").value = "";
+    $("newCollectionDescription").value = "";
+    $("newCollectionTags").value = "";
+    panel.hidden = true;
     $("libraryNewProject").textContent = "新建知识库";
+    await loadCollections();
     toast("知识库已创建，可以上传文档");
   } catch (error) { toast(error.message); }
 });

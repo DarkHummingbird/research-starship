@@ -38,6 +38,7 @@ def test_discussion_answers_without_reading_documents(client, auth, monkeypatch)
     assert data["model"] == "external:deepseek-chat"
     assert calls.call_count == 1
     assert "不得编造来源" in calls.call_args.kwargs["system"]
+    assert "不要主动介绍或重复这些限制" in calls.call_args.kwargs["system"]
 
 
 def test_discussion_l3_cannot_use_external_model(client, auth, monkeypatch):

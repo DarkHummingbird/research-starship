@@ -57,6 +57,7 @@ def public_document(row: Any, *, include_text: bool = False) -> dict[str, Any]:
     item = _dict(row)
     item["parsed"] = json_value(item.pop("parsed_json", "{}"), {})
     item["analysis"] = json_value(item.pop("analysis_json", "{}"), {})
+    item["metadata"] = json_value(item.pop("metadata_json", "{}"), {})
     raw_model_output = item.pop("analysis_raw_json", "")
     item.pop("user_id", None)
     stored_path = item.pop("stored_path", "")

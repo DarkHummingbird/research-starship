@@ -43,15 +43,67 @@ def _project(conn, user_id: str, project_id: str):
     return row
 
 
+def _collection_tags(value: Any) -> list[str]:
+    if not isinstance(value, list) or len(value) > 20:
+        raise ResearchError(400, "invalid_collection_tags", "知识库标签最多 20 个")
+    tags = []
+    for item in value:
+        tag = str(item).strip()
+        if not tag or len(tag) > 40:
+            raise ResearchError(400, "invalid_collection_tags", "每个知识库标签须为 1–40 个字符")
+        if tag not in tags:
+            tags.append(tag)
+    return tags
+
+
+def _metadata_fields(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or len(value) > 50:
+        raise ResearchError(400, "invalid_metadata_fields", "每个知识库最多定义 50 个元数据字段")
+    fields = []
+    names = set()
+    for field in value:
+        if not isinstance(field, dict):
+            raise ResearchError(400, "invalid_metadata_fields", "元数据字段格式不正确")
+        name = str(field.get("name") or "").strip()
+        field_type = str(field.get("type") or "text")
+        if not name or len(name) > 80 or name in names or field_type not in {"text", "number", "date", "select", "multi_select"}:
+            raise ResearchError(400, "invalid_metadata_fields", "元数据字段名称不能重复，类型须为文本、数字、日期、单选或多选")
+        options = field.get("options") or []
+        if not isinstance(options, list) or len(options) > 50:
+            raise ResearchError(400, "invalid_metadata_fields", "字段选项最多 50 个")
+        options = list(dict.fromkeys(str(option).strip() for option in options if str(option).strip()))
+        if field_type in {"select", "multi_select"} and not options:
+            raise ResearchError(400, "invalid_metadata_fields", "单选和多选字段至少需要一个选项")
+        names.add(name)
+        fields.append({"name": name, "type": field_type, "options": options})
+    return fields
+
+
+def _public_collection(row, documents: list[Any] | None = None) -> dict[str, Any]:
+    item = store.model_dict(row)
+    item["tags"] = store.json_value(item.pop("tags_json", "[]"), [])
+    item["metadata_fields"] = store.json_value(item.pop("metadata_schema_json", "[]"), [])
+    active = [doc for doc in documents or [] if doc.status not in {"deleted", "rejected"}]
+    item.update({
+        "document_count": len(active),
+        "pending_count": sum(doc.status == "pending" for doc in active),
+        "approved_count": sum(doc.status == "approved" for doc in active),
+        "failed_count": sum(doc.processing_status == "failed" or doc.analysis_status == "failed" for doc in active),
+        "updated_at": max([row.updated_at or row.created_at, *[doc.updated_at for doc in active]]),
+    })
+    return item
+
+
 def _default_collection(conn, user_id: str, project_id: str):
     row = conn.execute(select(store.ResearchCollection).where(
         store.ResearchCollection.user_id == user_id,
         store.ResearchCollection.project_id == project_id,
     ).order_by(store.ResearchCollection.created_at)).scalars().first()
     if row is None:
+        now = store.utc_now()
         row = store.ResearchCollection(
             id=_id("col_"), user_id=user_id, project_id=project_id,
-            name="默认资料库", created_at=store.utc_now(),
+            name="默认资料库", created_at=now, updated_at=now,
         )
         conn.add(row)
         conn.flush()
@@ -67,23 +119,61 @@ def list_collections(user_id: str, project_id: str) -> list[dict[str, Any]]:
             store.ResearchCollection.user_id == user_id,
             store.ResearchCollection.project_id == project_id,
         ).order_by(store.ResearchCollection.created_at)).scalars().all()
-        return [store.model_dict(row) for row in rows]
+        documents = conn.execute(select(store.ResearchDocument).where(
+            store.ResearchDocument.user_id == user_id,
+            store.ResearchDocument.project_id == project_id,
+        )).scalars().all()
+        return [_public_collection(row, [doc for doc in documents if doc.collection_id == row.id]) for row in rows]
 
 
-def create_collection(user_id: str, project_id: str, name: str, **settings: Any) -> dict[str, Any]:
+def create_collection(
+    user_id: str, project_id: str, name: str, *, description: str = "",
+    tags: list[str] | None = None, metadata_fields: list[dict[str, Any]] | None = None,
+    **settings: Any,
+) -> dict[str, Any]:
     name = name.strip()
     if not name or len(name) > 80:
         raise ResearchError(400, "invalid_collection_name", "知识库名称须为 1–80 个字符")
+    if len(description) > 2000:
+        raise ResearchError(400, "invalid_collection_description", "知识库描述不能超过 2000 个字符")
     with migration_session() as conn:
         _project(conn, user_id, project_id)
+        now = store.utc_now()
         row = store.ResearchCollection(
             id=_id("col_"), user_id=user_id, project_id=project_id,
-            name=name, created_at=store.utc_now(),
+            name=name, description=description.strip(), tags_json=json.dumps(_collection_tags(tags or []), ensure_ascii=False),
+            metadata_schema_json=json.dumps(_metadata_fields(metadata_fields or []), ensure_ascii=False),
+            created_at=now, updated_at=now,
             **{key: value for key, value in settings.items() if key in {"chunking_strategy", "chunk_size", "chunk_overlap", "retrieval_mode", "top_k"}},
         )
         conn.add(row)
         conn.commit()
-        return store.model_dict(row)
+        return _public_collection(row)
+
+
+def update_collection(user_id: str, collection_id: str, **settings: Any) -> dict[str, Any]:
+    with migration_session() as conn:
+        row = conn.execute(select(store.ResearchCollection).where(
+            store.ResearchCollection.id == collection_id,
+            store.ResearchCollection.user_id == user_id,
+        )).scalar_one_or_none()
+        if row is None:
+            raise ResearchError(404, "collection_not_found", "知识库不存在")
+        name = str(settings.get("name") or "").strip()
+        description = str(settings.get("description") or "").strip()
+        if not name or len(name) > 80:
+            raise ResearchError(400, "invalid_collection_name", "知识库名称须为 1–80 个字符")
+        if len(description) > 2000:
+            raise ResearchError(400, "invalid_collection_description", "知识库描述不能超过 2000 个字符")
+        row.name = name
+        row.description = description
+        row.tags_json = json.dumps(_collection_tags(settings.get("tags") or []), ensure_ascii=False)
+        row.metadata_schema_json = json.dumps(_metadata_fields(settings.get("metadata_fields") or []), ensure_ascii=False)
+        for key in ("chunking_strategy", "chunk_size", "chunk_overlap", "retrieval_mode", "top_k"):
+            setattr(row, key, settings[key])
+        row.updated_at = store.utc_now()
+        conn.commit()
+        return _public_collection(row)
 
 
 def _document(conn, user_id: str, document_id: str):
@@ -169,13 +259,23 @@ def import_document(
     )
 
 
-def list_documents(user_id: str, project_id: str) -> list[dict[str, Any]]:
+def list_documents(user_id: str, project_id: str, collection_id: str = "") -> list[dict[str, Any]]:
     with migration_session() as conn:
         _project(conn, user_id, project_id)
-        rows = conn.execute(select(store.ResearchDocument).where(
+        statement = select(store.ResearchDocument).where(
             store.ResearchDocument.user_id == user_id, store.ResearchDocument.project_id == project_id,
             store.ResearchDocument.status != "deleted",
-        ).order_by(store.ResearchDocument.created_at.desc())).scalars().all()
+        )
+        if collection_id:
+            collection = conn.execute(select(store.ResearchCollection).where(
+                store.ResearchCollection.id == collection_id,
+                store.ResearchCollection.user_id == user_id,
+                store.ResearchCollection.project_id == project_id,
+            )).scalar_one_or_none()
+            if collection is None:
+                raise ResearchError(404, "collection_not_found", "知识库不存在或不属于当前课题")
+            statement = statement.where(store.ResearchDocument.collection_id == collection_id)
+        rows = conn.execute(statement.order_by(store.ResearchDocument.created_at.desc())).scalars().all()
         return [store.public_document(row) for row in rows]
 
 
@@ -195,6 +295,57 @@ def get_document(user_id: str, document_id: str) -> dict[str, Any]:
         item["system_copy_sha256"] = hashlib.sha256(Path(row.stored_path).read_bytes()).hexdigest()
         item["system_copy_matches_original"] = item["system_copy_sha256"] == row.sha256
         return item
+
+
+def change_document_type(
+    user_id: str, document_id: str, *, expected_version: int, document_type: str,
+) -> dict[str, Any]:
+    if document_type not in {"paper", "tutorial"}:
+        raise ResearchError(400, "invalid_document_type", "只能在论文和普通资料之间切换")
+    with memory_session() as conn:
+        row = _document(conn, user_id, document_id)
+        if row.version != expected_version:
+            raise ResearchError(409, "document_version_changed", "资料版本已变化，请刷新后再操作")
+        if row.status != "pending":
+            raise ResearchError(409, "document_review_completed", "只有待确认资料可以调整审核类型")
+        row.document_type = document_type
+        row.analysis_status = "pending" if document_type == "paper" else "not_required"
+        row.updated_at = store.utc_now()
+        collection = conn.get(store.ResearchCollection, row.collection_id)
+        if collection is not None:
+            collection.updated_at = row.updated_at
+        return store.public_document(row)
+
+
+def update_document_metadata(
+    user_id: str, document_id: str, *, expected_version: int, metadata: dict[str, Any],
+) -> dict[str, Any]:
+    if not isinstance(metadata, dict) or len(metadata) > 50:
+        raise ResearchError(400, "invalid_document_metadata", "每份资料最多保存 50 个元数据字段")
+    normalized = {}
+    for key, value in metadata.items():
+        name = str(key).strip()
+        if not name or len(name) > 80:
+            raise ResearchError(400, "invalid_document_metadata", "元数据字段名须为 1–80 个字符")
+        if isinstance(value, list):
+            if len(value) > 50 or any(isinstance(item, (dict, list)) for item in value):
+                raise ResearchError(400, "invalid_document_metadata", "多值元数据最多 50 项，且不能嵌套对象")
+        elif value is not None and not isinstance(value, (str, int, float, bool)):
+            raise ResearchError(400, "invalid_document_metadata", "元数据值须为文本、数字、日期或选项")
+        normalized[name] = value
+    encoded = json.dumps(normalized, ensure_ascii=False)
+    if len(encoded) > 20000:
+        raise ResearchError(400, "invalid_document_metadata", "元数据内容过长，请精简后保存")
+    with memory_session() as conn:
+        row = _document(conn, user_id, document_id)
+        if row.version != expected_version:
+            raise ResearchError(409, "document_version_changed", "资料版本已变化，请刷新后再编辑元数据")
+        row.metadata_json = encoded
+        row.updated_at = store.utc_now()
+        collection = conn.get(store.ResearchCollection, row.collection_id)
+        if collection is not None:
+            collection.updated_at = row.updated_at
+        return store.public_document(row)
 
 
 def update_document(
@@ -258,6 +409,9 @@ def update_document(
             ))
         from app.research.notes import mark_source_invalid
         mark_source_invalid(conn, document_id, reason="来源资料已更新，关联笔记需要重新核对")
+        collection = conn.get(store.ResearchCollection, row.collection_id)
+        if collection is not None:
+            collection.updated_at = row.updated_at
         conn.flush()
         after = document_state(row)
         from app.research.lifecycle import record_change
@@ -359,6 +513,9 @@ def review_document(user_id: str, document_id: str, *, expected_version: int, ap
             row.updated_at = now
             from app.research.state import create_related_notices
             create_related_notices(conn, user_id, document_id)
+        collection = conn.get(store.ResearchCollection, row.collection_id)
+        if collection is not None:
+            collection.updated_at = now
         conn.flush()
         after = document_state(row)
         from app.research.lifecycle import record_change
@@ -1347,8 +1504,9 @@ def work_profile_fragment(user_id: str, classification: str) -> dict[str, Any] |
 
 DISCUSSION_PREFIX = "自由讨论："
 
-DISCUSSION_SYSTEM = ("你是科研工作台中的自由讨论助手，帮助用户理清思路、解释概念、讨论方案。"
-                     "你没有查阅用户的资料，不得编造来源、指标或实验结果；需要依据论文内容回答时，提醒用户到课题问答中核验。")
+DISCUSSION_SYSTEM = ("你是科研工作台中的自由讨论助手，帮助用户理清思路、解释概念、讨论方案，回答自然简洁。"
+                     "你没有查阅用户的资料，不得编造来源、指标或实验结果。不要主动介绍或重复这些限制；"
+                     "只有用户的问题确实需要论文依据时，才简短提醒用户到课题问答中核验。日常问候直接自然回应。")
 
 
 def discuss(

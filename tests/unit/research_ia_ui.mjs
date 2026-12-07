@@ -5,6 +5,7 @@ import vm from 'node:vm';
 
 class ClassList {
   constructor() { this.values = new Set(); }
+  add(name) { this.values.add(name); }
   toggle(name, force) {
     if (force) this.values.add(name);
     else this.values.delete(name);
@@ -37,10 +38,12 @@ class Node {
   }
   replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
   setAttribute(name, value) { this.attributes[name] = String(value); }
+  get selectedOptions() { return [{textContent: {L1: '公开', L2: '内部', L3: '保密'}[this.value] || '公开'}]; }
   getAttribute(name) { return this.attributes[name] ?? null; }
   removeAttribute(name) { delete this.attributes[name]; }
   addEventListener(type, fn) { (this.events[type] ||= []).push(fn); }
-  async fire(type, event = {}) { for (const fn of this.events[type] || []) await fn(event); }
+  reset() {}
+  async fire(type, event = {}) { event.currentTarget ||= this; for (const fn of this.events[type] || []) await fn(event); }
   querySelector() { return null; }
   closest() { return detailsNode; }
   querySelectorAll(selector) {
@@ -83,6 +86,7 @@ const document = {
   getElementById: get,
   createElement: (tag) => new Node(tag),
   createTextNode: (text) => ({text}),
+  addEventListener() {},
   querySelector: (selector) => selector === ".task-center" ? taskCenter : null,
   querySelectorAll(selector) {
     if (selector === '[data-view]') return views;
@@ -103,6 +107,7 @@ const window = {
 const responses = {
   '/api/session': {},
   '/api/research/projects': {items: []},
+  '/api/research/projects/p/collections': {items: []},
   '/api/research/tasks': {items: []},
   '/api/research/capabilities': {
     external_models: [{id: 'qwen-plus', provider: 'qwen', configured: true}],
@@ -118,6 +123,7 @@ const context = vm.createContext({
     setItem: (key, value) => storage.set(key, String(value)),
   },
   FormData: class {},
+  AbortController,
   fetch: async (path) => {
     assert.ok(Object.hasOwn(responses, path), `Unexpected API request: ${path}`);
     return {ok: true, status: 200, json: async () => ({data: responses[path]})};
@@ -143,6 +149,7 @@ const sourceCards = answerArticle.children.filter(child => child.className === '
 assert.equal(sourceCards.length, 2);
 assert.equal(sourceCards[0].open, true);
 assert.notEqual(sourceCards[1].open, true);
+assert.equal(get('evidencePane').hidden, false);
 
 assert.equal(get('discussionView').hidden, false);
 assert.equal(get('libraryView').hidden, true);
@@ -190,6 +197,26 @@ vm.runInContext('setTask("test", "", false)', context);
 assert.equal(get('taskCount').textContent, '无运行任务');
 assert.equal(taskStatus.classList.contains('running'), false);
 
+vm.runInContext(`state.conversationId = ''; state.watchingTasks.set('chat-unknown', {origin: 'chat', conversationId: ''}); trackPendingChatTask('chat-unknown')`, context);
+assert.equal(get('chatPending').hidden, false);
+responses['/api/research/tasks'] = {items: [], async_items: [{id: 'chat-unknown', kind: 'chat', status: 'unknown', project_id: '', request: {message: '你好', provider: 'external'}, result: {}, error: '外部服务连接超时'}]};
+await vm.runInContext('refreshTasks()', context);
+assert.equal(get('chatPending').hidden, true);
+assert.match(get('chatLog').children.at(-1).children[0].textContent, /结果未知：外部服务连接超时/);
+
+vm.runInContext('state.discussion = []; renderDiscussion()', context);
+assert.match(get('discussionLog').children[0].textContent, /无需上传资料，直接在下方输入即可聊天/);
+assert.equal(get('discussionLog').children.length, 1);
+get('discussionLevel').value = 'L2';
+await get('discussionLevel').fire('change');
+assert.equal(get('discussionLevelSummary').textContent, '内部');
+vm.runInContext(String.raw`state.discussion = [{role: 'assistant', content: '**ViT** 是视觉模型。\n\n1. **切 patch**：第一步 2. **位置编码**：第二步\n- 要点 A\n- 要点 B'}]; renderDiscussion()`, context);
+const markdownArticle = get('discussionLog').children[0];
+assert.equal(markdownArticle.classList.contains('markdown-body'), true);
+assert.equal(markdownArticle.children[0].children[0].tagName, 'strong');
+assert.equal(markdownArticle.children.find(child => child.tagName === 'ol').children.length, 2);
+assert.equal(markdownArticle.children.find(child => child.tagName === 'ul').children.length, 2);
+
 let prevented = false;
 await tabs[1].fire('keydown', {key: 'ArrowRight', preventDefault() { prevented = true; }});
 assert.equal(prevented, true);
@@ -220,8 +247,9 @@ responses['/api/research/capabilities'].local_mode = {
 await vm.runInContext('loadCapabilities()', context);
 get('queryLevel').value = 'L3';
 await get('queryLevel').fire('change');
-assert.equal(get('provider').value, 'rag');
+assert.equal(get('provider').value, 'local');
 assert.equal(get('modelId').hidden, true);
+assert.equal(get('chatPrivacyNote').hidden, true);
 
 const noteRoot = new Node('article');
 context.noteRoot = noteRoot;
@@ -262,3 +290,53 @@ storage.set('researchProjectId', 'another-account-project');
 vm.runInContext("state.projectId = 'q'", context);
 await vm.runInContext('refreshProjects()', context);
 assert.equal(vm.runInContext('state.projectId', context), 'q');
+
+vm.runInContext(`
+  state.collections = [
+    {id: 'col-a', name: '论文库', description: '论文资料', tags: ['RAG'], metadata_fields: [{name: '年份', type: 'number', options: []}], document_count: 1, pending_count: 1, approved_count: 0, failed_count: 0, top_k: 3, retrieval_mode: 'hybrid'},
+    {id: 'col-b', name: '游戏库', description: '赛季资料', tags: [], metadata_fields: [], document_count: 1, pending_count: 0, approved_count: 1, failed_count: 0, top_k: 5, retrieval_mode: 'lexical'},
+  ];
+  state.collectionId = 'col-a';
+  state.documents = [
+    {id: 'doc-a', collection_id: 'col-a', title: '混合检索', status: 'pending', confidentiality: 'L1', version: 1, metadata: {年份: 2026}},
+    {id: 'doc-b', collection_id: 'col-b', title: '英雄图鉴', status: 'approved', confidentiality: 'L1', version: 1, metadata: {赛季: 'S5'}},
+  ];
+  renderCollectionWorkspace();
+`, context);
+assert.equal(get('collectionCards').children.length, 2);
+assert.equal(get('documentList').children.length, 1);
+assert.equal(get('documentList').children[0].children[0].textContent, '混合检索');
+get('collectionCards').children[1].click();
+assert.equal(vm.runInContext('state.collectionId', context), 'col-b');
+assert.equal(get('documentList').children[0].children[0].textContent, '英雄图鉴');
+vm.runInContext(`state.collectionId = 'col-a'; renderCollectionWorkspace()`, context);
+responses['/api/research/collections/col-a'] = {};
+responses['/api/research/projects/q/collections'] = {items: [{id: 'col-a', name: '论文库', description: '论文资料', tags: ['RAG'], metadata_fields: [{name: '年份', type: 'number', options: []}, {name: '作者', type: 'text', options: []}], document_count: 1, pending_count: 1, approved_count: 0, failed_count: 0, top_k: 3, retrieval_mode: 'hybrid'}]};
+get('metadataFieldName').value = '作者';
+get('metadataFieldType').value = 'text';
+await get('metadataFieldForm').fire('submit', {preventDefault() {}});
+assert.equal(get('receiptText').textContent, '元数据字段已添加');
+vm.runInContext(`state.document = {...state.documents[0], document_type: 'tutorial', original_filename: 'paper.md', processing_status: 'ready', analysis_status: 'not_required'}; state.previewTab = 'metadata'; renderCollectionWorkspace(); renderPreview()`, context);
+assert.equal(get('documentMetadataForm').hidden, false);
+assert.equal(get('saveDocumentMetadata').hidden, false);
+assert.equal(get('documentMetadataFields').children[0].children[0].value, 2026);
+vm.runInContext('$("documentDrawer").hidden = false; $("documentDrawerBackdrop").hidden = false', context);
+await get('documentDrawerClose').fire('click');
+assert.equal(get('documentDrawer').hidden, true);
+assert.equal(get('documentDrawerBackdrop').hidden, true);
+
+get('discussionInput').value = '测试停止等待';
+context.fetch = () => new Promise((_resolve, reject) => {
+  const signal = vm.runInContext('state.discussionAbort.signal', context);
+  signal.addEventListener('abort', () => {
+    const error = new Error('aborted');
+    error.name = 'AbortError';
+    reject(error);
+  });
+});
+const discussionSubmission = get('discussionForm').fire('submit', {preventDefault() {}});
+assert.equal(get('discussionPending').hidden, false);
+await get('stopDiscussion').fire('click');
+await discussionSubmission;
+assert.equal(get('discussionPending').hidden, true);
+assert.match(vm.runInContext('state.discussion.at(-1).content', context), /已停止等待.*无法撤回.*历史讨论与问答/);

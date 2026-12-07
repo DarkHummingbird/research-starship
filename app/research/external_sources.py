@@ -161,6 +161,7 @@ def import_arxiv_paper(
     level: str = "L1",
     task_id: str = "",
     approval_id: str = "",
+    collection_id: str = "",
 ) -> dict[str, Any]:
     if not re.fullmatch(r"\d{4}\.\d{4,5}", arxiv_id) or not 1 <= version <= 999:
         raise ValueError("无效的 arXiv ID 或版本")
@@ -180,7 +181,7 @@ def import_arxiv_paper(
         raise ValueError("选定 arXiv 版本没有返回 PDF")
     document = import_document(
         user_id, project_id, filename=f"arxiv-{arxiv_id}v{version}.pdf", content=content,
-        confidentiality=level, document_type="paper", source_uri=url,
+        confidentiality=level, document_type="paper", source_uri=url, collection_id=collection_id,
     )
     return {"status": "pending_review", "document": document, "approval": result["approval"]}
 
@@ -218,6 +219,7 @@ def import_github_repository(
     level: str = "L1",
     task_id: str = "",
     approval_id: str = "",
+    collection_id: str = "",
 ) -> dict[str, Any]:
     repo = _github_repo(repository)
     if ref and (ref.startswith((".", "/")) or ".." in ref or "?" in ref or "#" in ref or "\\" in ref):
@@ -281,7 +283,7 @@ def import_github_repository(
     document = import_document(
         user_id, project_id, filename=f"github-{data['repository'].replace('/', '-')}-{data['commit'][:12]}.md",
         content=content, confidentiality=level, document_type="repository",
-        source_uri=f"https://github.com/{data['repository']}/tree/{data['commit']}",
+        source_uri=f"https://github.com/{data['repository']}/tree/{data['commit']}", collection_id=collection_id,
     )
     from app.data_access.research import memory_session
     from sqlalchemy import select
@@ -308,6 +310,7 @@ def import_webpage(
     level: str = "L1",
     task_id: str = "",
     approval_id: str = "",
+    collection_id: str = "",
 ) -> dict[str, Any]:
     public_url(url)
     if urlsplit(url).scheme != "https":
@@ -342,6 +345,6 @@ def import_webpage(
     title = urlsplit(url).hostname or "webpage"
     document = import_document(
         user_id, project_id, filename=f"{title}.html", content=content,
-        confidentiality=level, document_type="paper", source_uri=url,
+        confidentiality=level, document_type="tutorial", source_uri=url, collection_id=collection_id,
     )
     return {"status": "pending_review", "document": document, "approval": result["approval"]}

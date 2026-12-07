@@ -32,6 +32,16 @@ class DocumentUpdateBody(BaseModel):
     confidentiality: Literal["L1", "L2", "L3"] | None = None
 
 
+class DocumentMetadataBody(BaseModel):
+    expected_version: int = Field(ge=1)
+    metadata: dict[str, Any]
+
+
+class DocumentTypeBody(BaseModel):
+    expected_version: int = Field(ge=1)
+    document_type: Literal["paper", "tutorial"]
+
+
 class AnalysisRequestBody(BaseModel):
     provider: Literal["external", "rag"] = "external"
     model_id: str = ""
@@ -128,16 +138,19 @@ class ArxivSearchBody(SourceRequest):
 class ArxivImportBody(SourceRequest):
     arxiv_id: str
     version: int = Field(ge=1, le=999)
+    collection_id: str = Field(default="", max_length=64)
 
 
 class GithubImportBody(SourceRequest):
     repository: str
     ref: str = ""
     paths: list[str] = Field(default_factory=list, max_length=5)
+    collection_id: str = Field(default="", max_length=64)
 
 
 class WebpageImportBody(SourceRequest):
     url: str
+    collection_id: str = Field(default="", max_length=64)
 
 
 class BatchRetryBody(BaseModel):
@@ -492,6 +505,9 @@ def save_synthesis_note(generation_id: str, body: SaveSynthesisBody, uid: str = 
 
 class CollectionBody(BaseModel):
     name: str
+    description: str = Field(default="", max_length=2000)
+    tags: list[str] = Field(default_factory=list, max_length=20)
+    metadata_fields: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
     chunking_strategy: str = "auto"
     chunk_size: int = Field(default=1600, ge=200, le=8000)
     chunk_overlap: int = Field(default=200, ge=0, le=2000)
@@ -513,20 +529,12 @@ def collections(project_id: str, uid: str = Depends(require_user)):
 
 @router.post("/projects/{project_id}/collections")
 def create_collection(project_id: str, body: CollectionBody, uid: str = Depends(require_user)):
-    return _data(service.create_collection(uid, project_id, body.name, chunking_strategy=body.chunking_strategy, chunk_size=body.chunk_size, chunk_overlap=body.chunk_overlap, retrieval_mode=body.retrieval_mode, top_k=body.top_k), "created", 201)
+    return _data(service.create_collection(uid, project_id, **body.model_dump()), "created", 201)
 
 
 @router.patch("/collections/{collection_id}")
 def update_collection(collection_id: str, body: CollectionBody, uid: str = Depends(require_user)):
-    from app.data_access.research import migration_session
-    with migration_session() as conn:
-        row = conn.get(store.ResearchCollection, collection_id)
-        if row is None or row.user_id != uid:
-            raise service.ResearchError(404, "collection_not_found", "知识库不存在")
-        for key in ("chunking_strategy", "chunk_size", "chunk_overlap", "retrieval_mode", "top_k"):
-            setattr(row, key, getattr(body, key))
-        conn.commit()
-        return _data(store.model_dict(row))
+    return _data(service.update_collection(uid, collection_id, **body.model_dump()))
 
 
 @router.post("/projects/{project_id}/documents")
@@ -550,8 +558,8 @@ async def import_document(
 
 
 @router.get("/projects/{project_id}/documents")
-def documents(project_id: str, uid: str = Depends(require_user)):
-    return _data({"items": service.list_documents(uid, project_id)})
+def documents(project_id: str, collection_id: str = Query(default="", max_length=64), uid: str = Depends(require_user)):
+    return _data({"items": service.list_documents(uid, project_id, collection_id=collection_id)})
 
 
 @router.get("/projects/{project_id}/memories")
@@ -666,6 +674,20 @@ def update_document(document_id: str, body: DocumentUpdateBody, uid: str = Depen
         title=body.title, confidentiality=body.confidentiality,
     )
     return _data(item, "pending_review")
+
+
+@router.post("/documents/{document_id}/document-type")
+def change_document_type(document_id: str, body: DocumentTypeBody, uid: str = Depends(require_user)):
+    return _data(service.change_document_type(
+        uid, document_id, expected_version=body.expected_version, document_type=body.document_type,
+    ))
+
+
+@router.patch("/documents/{document_id}/metadata")
+def update_document_metadata(document_id: str, body: DocumentMetadataBody, uid: str = Depends(require_user)):
+    return _data(service.update_document_metadata(
+        uid, document_id, expected_version=body.expected_version, metadata=body.metadata,
+    ))
 
 
 @router.post("/documents/{document_id}/review")
@@ -1133,6 +1155,7 @@ def arxiv_import(project_id: str, body: ArxivImportBody, uid: str = Depends(requ
     result = import_arxiv_paper(
         uid, project_id, arxiv_id=body.arxiv_id, version=body.version,
         level=body.confidentiality, task_id=body.task_id, approval_id=body.approval_id,
+        collection_id=body.collection_id,
     )
     return _data(result, result["status"], 201 if result["status"] == "pending_review" else 200)
 
@@ -1144,6 +1167,7 @@ def github_import(project_id: str, body: GithubImportBody, uid: str = Depends(re
     result = import_github_repository(
         uid, project_id, repository=body.repository, ref=body.ref, paths=body.paths,
         level=body.confidentiality, task_id=body.task_id, approval_id=body.approval_id,
+        collection_id=body.collection_id,
     )
     return _data(result, result["status"], 201 if result["status"] == "pending_review" else 200)
 
@@ -1156,7 +1180,7 @@ def webpage_import(project_id: str, body: WebpageImportBody, uid: str = Depends(
     try:
         result = import_webpage(
             uid, project_id, url=body.url, level=body.confidentiality,
-            task_id=body.task_id, approval_id=body.approval_id,
+            task_id=body.task_id, approval_id=body.approval_id, collection_id=body.collection_id,
         )
     except CrawlError as exc:
         raise service.ResearchError(400, "webpage_url_forbidden", str(exc)) from exc

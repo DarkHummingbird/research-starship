@@ -107,6 +107,7 @@ def import_document(
             extraction_model="", collection_id=collection.id,
         )
         session.add(row)
+        collection.updated_at = now
         session.flush()
         for chunk in parsed.chunks:
             session.add(store.ResearchChunk(
