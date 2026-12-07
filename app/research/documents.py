@@ -80,8 +80,8 @@ def _card(
     return card, chunks
 
 
-def _split_text(text: str, strategy: str = "auto") -> list[str]:
-    return chunk_text(text, strategy)
+def _split_text(text: str, strategy: str = "auto", max_chars: int = 1600, overlap: int = 200) -> list[str]:
+    return chunk_text(text, strategy, max_chars=max_chars, overlap=overlap)
 
 
 def _pdf(content: bytes, document_id: str, title: str, confidentiality: str, chunking_strategy: str = "auto") -> ParsedInput:
@@ -264,6 +264,8 @@ def parse_input(
     confidentiality: str,
     document_type: str | None = None,
     chunking_strategy: str = "auto",
+    chunk_size: int = 1600,
+    chunk_overlap: int = 200,
 ) -> ParsedInput:
     suffix = Path(filename).suffix.lower()
     if suffix not in SUPPORTED_SUFFIXES:
@@ -271,7 +273,7 @@ def parse_input(
     if suffix in (".md", ".markdown"):
         card, chunks = parse_markdown(
             content.decode("utf-8-sig"), document_id=document_id, version=1,
-            title=title, confidentiality=confidentiality, chunking_strategy=chunking_strategy,
+            title=title, confidentiality=confidentiality, chunking_strategy=chunking_strategy, chunk_size=chunk_size, chunk_overlap=chunk_overlap,
         )
         for chunk in chunks:
             chunk["locator_json"] = {**chunk["locator_json"], "chapter": chunk["chapter"], "extraction": "markdown"}

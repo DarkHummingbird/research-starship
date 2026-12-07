@@ -33,6 +33,22 @@ class ResearchProject(ResearchBase):
     current_baseline_id: Mapped[str] = mapped_column(String, default="")
     research_question: Mapped[str] = mapped_column(Text, default="")
     next_action: Mapped[str] = mapped_column(Text, default="")
+    shared_project_ids: Mapped[str] = mapped_column(Text, default="[]")
+    chunking_strategy: Mapped[str] = mapped_column(String, default="auto")
+
+
+class ResearchCollection(ResearchBase):
+    __tablename__ = "research_collections"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String, nullable=False)
+    project_id: Mapped[str] = mapped_column(String, nullable=False)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    chunking_strategy: Mapped[str] = mapped_column(String, default="auto")
+    chunk_size: Mapped[int] = mapped_column(Integer, default=1600)
+    chunk_overlap: Mapped[int] = mapped_column(Integer, default=200)
+    retrieval_mode: Mapped[str] = mapped_column(String, default="hybrid")
+    top_k: Mapped[int] = mapped_column(Integer, default=3)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
 
 
 class ResearchDocument(ResearchBase):
@@ -40,6 +56,7 @@ class ResearchDocument(ResearchBase):
     id: Mapped[str] = mapped_column(String, primary_key=True)
     user_id: Mapped[str] = mapped_column(String, nullable=False)
     project_id: Mapped[str] = mapped_column(String, nullable=False)
+    collection_id: Mapped[str] = mapped_column(String, default="")
     title: Mapped[str] = mapped_column(String, nullable=False)
     original_filename: Mapped[str] = mapped_column(String, nullable=False)
     stored_path: Mapped[str] = mapped_column(String, nullable=False)
@@ -472,6 +489,9 @@ def init_db() -> None:
             },
             "research_chunks": {"locator_json": "TEXT DEFAULT '{}'"},
             "research_batch_items": {"document_version": "INTEGER DEFAULT 0", "operation": "VARCHAR DEFAULT 'analysis'", "approval_id": "VARCHAR DEFAULT ''"},
+            "research_projects": {"shared_project_ids": "TEXT DEFAULT '[]'", "chunking_strategy": "VARCHAR DEFAULT 'auto'"},
+            "research_documents": {"collection_id": "VARCHAR DEFAULT ''"},
+            "research_collections": {"chunk_size": "INTEGER DEFAULT 1600", "chunk_overlap": "INTEGER DEFAULT 200", "retrieval_mode": "VARCHAR DEFAULT 'hybrid'", "top_k": "INTEGER DEFAULT 3"},
             "research_state_entries": {"abbreviation": "VARCHAR DEFAULT ''"},
             "research_experiments": {"status_before_review": "VARCHAR DEFAULT ''", "review_reason": "TEXT DEFAULT ''"},
         }

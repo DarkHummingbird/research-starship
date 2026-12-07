@@ -29,6 +29,11 @@ def _id(prefix: str) -> str:
     return prefix + uuid.uuid4().hex
 
 
+RETRIEVAL_MODES = {"hybrid", "vector", "lexical"}
+RETRIEVAL_MODE_LABELS = {"hybrid": "混合检索", "vector": "仅向量检索", "lexical": "仅关键词检索"}
+DEFAULT_TOP_K = 3
+
+
 def _project(conn, user_id: str, project_id: str):
     row = conn.execute(select(store.ResearchProject).where(
         store.ResearchProject.id == project_id, store.ResearchProject.user_id == user_id
@@ -36,6 +41,49 @@ def _project(conn, user_id: str, project_id: str):
     if row is None:
         raise ResearchError(404, "project_not_found", "课题不存在或不属于当前用户")
     return row
+
+
+def _default_collection(conn, user_id: str, project_id: str):
+    row = conn.execute(select(store.ResearchCollection).where(
+        store.ResearchCollection.user_id == user_id,
+        store.ResearchCollection.project_id == project_id,
+    ).order_by(store.ResearchCollection.created_at)).scalars().first()
+    if row is None:
+        row = store.ResearchCollection(
+            id=_id("col_"), user_id=user_id, project_id=project_id,
+            name="默认资料库", created_at=store.utc_now(),
+        )
+        conn.add(row)
+        conn.flush()
+    return row
+
+
+def list_collections(user_id: str, project_id: str) -> list[dict[str, Any]]:
+    with migration_session() as conn:
+        _project(conn, user_id, project_id)
+        _default_collection(conn, user_id, project_id)
+        conn.commit()
+        rows = conn.execute(select(store.ResearchCollection).where(
+            store.ResearchCollection.user_id == user_id,
+            store.ResearchCollection.project_id == project_id,
+        ).order_by(store.ResearchCollection.created_at)).scalars().all()
+        return [store.model_dict(row) for row in rows]
+
+
+def create_collection(user_id: str, project_id: str, name: str, **settings: Any) -> dict[str, Any]:
+    name = name.strip()
+    if not name or len(name) > 80:
+        raise ResearchError(400, "invalid_collection_name", "知识库名称须为 1–80 个字符")
+    with migration_session() as conn:
+        _project(conn, user_id, project_id)
+        row = store.ResearchCollection(
+            id=_id("col_"), user_id=user_id, project_id=project_id,
+            name=name, created_at=store.utc_now(),
+            **{key: value for key, value in settings.items() if key in {"chunking_strategy", "chunk_size", "chunk_overlap", "retrieval_mode", "top_k"}},
+        )
+        conn.add(row)
+        conn.commit()
+        return store.model_dict(row)
 
 
 def _document(conn, user_id: str, document_id: str):
@@ -107,7 +155,8 @@ def import_document(
     confidentiality: str = "L2",
     document_type: str | None = None,
     source_uri: str = "",
-    chunking_strategy: str = "auto",
+    chunking_strategy: str = "",
+    collection_id: str = "",
     conn=None,
     index: bool = True,
 ) -> dict[str, Any]:
@@ -116,7 +165,7 @@ def import_document(
     return ingest(
         user_id, project_id, filename=filename, content=content,
         confidentiality=confidentiality, document_type=document_type, source_uri=source_uri,
-        chunking_strategy=chunking_strategy, conn=conn, index=index,
+        chunking_strategy=chunking_strategy, collection_id=collection_id, conn=conn, index=index,
     )
 
 
@@ -616,17 +665,31 @@ def search_confirmed(
     query_plan: dict[str, Any] | None = None,
     selected_document_ids: list[str] | None = None,
     allow_all_documents: bool = False,
+    collection_id: str = "",
+    retrieval_mode: str = "hybrid",
 ) -> list[dict[str, Any]]:
     from app.gateway import providers
     from app.research import local_mode
     from app.research.local_components import LocalComponentError, component_status, embed_texts
     from app.research.online import embedding_spec, embed_texts as embed_online
 
+    mode = retrieval_mode if retrieval_mode in RETRIEVAL_MODES else "hybrid"
+    if not cross_project_ids:
+        with migration_session() as conn:
+            project = _project(conn, user_id, project_id)
+            cross_project_ids = store.json_value(project.shared_project_ids, [])
     project_ids = [project_id] + [item for item in (cross_project_ids or []) if item != project_id]
     selected_ids = set(selected_document_ids or [])
     if len(selected_ids) > 5:
         raise ResearchError(400, "comparison_documents_invalid", "最多选择 5 份资料")
     with migration_session() as conn:
+        if collection_id:
+            collection = conn.execute(select(store.ResearchCollection).where(
+                store.ResearchCollection.id == collection_id,
+                store.ResearchCollection.user_id == user_id,
+            )).scalar_one_or_none()
+            if collection is None or collection.project_id not in project_ids:
+                raise ResearchError(404, "collection_not_found", "知识库不存在或不属于当前检索范围")
         for item in project_ids:
             _project(conn, user_id, item)
         for document_id in selected_ids:
@@ -649,6 +712,8 @@ def search_confirmed(
                 store.ResearchDocument.approved_version == store.ResearchMemory.document_version,
             ).order_by(store.ResearchMemory.confirmed_at.desc())
         )
+        if collection_id:
+            statement = statement.where(store.ResearchDocument.collection_id == collection_id)
         if selected_ids:
             statement = statement.where(store.ResearchDocument.id.in_(selected_ids))
         rows = conn.execute(statement).all()
@@ -673,12 +738,12 @@ def search_confirmed(
         document.confidentiality == "L1" for _, _, document in rows
     )
     active_model = online_spec.model if online_allowed else component_status()["embedding"].get("model", "BAAI/bge-m3:onnx")
-    vector_by_chunk = {
+    vector_by_chunk = {} if mode == "lexical" else {
         row.chunk_id: store.json_value(row.vector_json, []) for row in embeddings if row.model == active_model
     }
     query_vector: list[float] = []
     retrieval = "local-lexical-v1"
-    if vector_by_chunk and online_allowed:
+    if mode != "lexical" and vector_by_chunk and online_allowed:
         try:
             query_vector = embed_online(online_spec, [query])["vectors"][0]
             retrieval = f"{online_spec.model}+lexical"
@@ -693,12 +758,23 @@ def search_confirmed(
                 query_plan["embedding_status"] = "degraded_local_lexical"
                 query_plan["degradation_reasons"] = (query_plan.get("degradation_reasons") or []) + [{"stage": "embedding", "reason": exc.kind}]
                 query_plan["retrieval_warning"] = f"在线查询向量{_provider_error_label(exc.kind)}；未重试，已降级为 BM25 词语检索；词面不一致的内容可能漏检"
-    elif vector_by_chunk and local_mode.is_enabled(user_id) and component_status()["embedding"]["available"]:
+    elif mode != "lexical" and vector_by_chunk and local_mode.is_enabled(user_id) and component_status()["embedding"]["available"]:
         try:
             query_vector = embed_texts([query])["vectors"][0]
             retrieval = "bge-m3+lexical"
         except LocalComponentError:
             query_vector = []
+    if mode == "vector" and not query_vector:
+        mode = "lexical"
+        if query_plan is not None:
+            query_plan["embedding_status"] = "degraded_local_lexical"
+            query_plan["degradation_reasons"] = (query_plan.get("degradation_reasons") or []) + [{"stage": "embedding", "reason": "vector_mode_unavailable"}]
+            query_plan["retrieval_warning"] = "；".join(filter(None, [
+                query_plan.get("retrieval_warning", ""),
+                "知识库设置为仅向量检索，但当前无法生成查询向量（保密级别或本地组件不可用），已降级为关键词检索",
+            ]))
+    elif mode == "vector" and query_vector:
+        retrieval = retrieval.replace("+lexical", "+vector")
     quantity_question = bool(re.search(r"多少|几个|数量|上限", query))
     documents_terms = [_term_counts(chunk.content) for _, chunk, _ in rows]
     document_frequency, average_length = _bm25_context(documents_terms)
@@ -715,7 +791,10 @@ def search_confirmed(
         semantic = sum(q * float(v) for q, v in zip(query_vector, vector, strict=False)) if vector else 0.0
         if not vector and bm25_by_chunk[chunk.id] <= 0:
             continue
-        if vector and coverage < 0.16 and semantic < 0.25:
+        if mode == "vector":
+            if not vector or semantic < 0.25:
+                continue
+        elif vector and coverage < 0.16 and semantic < 0.25:
             continue
         if quantity_question and not re.search(r"\d|数量|上限|最多|最少|多个|无限", chunk.content, re.I):
             continue
@@ -724,7 +803,12 @@ def search_confirmed(
         ):
             continue
         lexical_score = bm25_by_chunk[chunk.id]
-        score = semantic * 0.95 + (lexical_score / max_bm25 if max_bm25 else 0.0) * 0.05 if vector else lexical_score
+        if mode == "vector":
+            score = semantic
+        elif vector:
+            score = semantic * 0.95 + (lexical_score / max_bm25 if max_bm25 else 0.0) * 0.05
+        else:
+            score = lexical_score
         locator = store.json_value(chunk.locator_json, {})
         ranked.append({
             "memory_id": memory.id, "project_id": memory.project_id, "document_id": memory.document_id,
@@ -1011,6 +1095,7 @@ def chat(
     query_plan: dict[str, Any] | None = None,
     selected_document_ids: list[str] | None = None,
     allow_all_documents: bool = False,
+    collection_id: str = "",
 ) -> dict[str, Any]:
     from app.research.task_control import check_cancelled
     check_cancelled()
@@ -1065,16 +1150,43 @@ def chat(
     if selected_document_ids or allow_all_documents:
         query_plan["needs_clarification"] = False
         query_plan.pop("clarification", None)
+    effective_cross_ids = cross_project_ids
+    if not effective_cross_ids:
+        with migration_session() as conn:
+            effective_cross_ids = store.json_value(_project(conn, user_id, project_id).shared_project_ids, [])
+    effective_scope_project_ids = [project_id] + [item for item in effective_cross_ids if item != project_id]
+    top_k = DEFAULT_TOP_K
+    retrieval_mode = "hybrid"
+    if collection_id:
+        with migration_session() as conn:
+            collection = conn.execute(select(store.ResearchCollection).where(
+                store.ResearchCollection.id == collection_id,
+                store.ResearchCollection.user_id == user_id,
+            )).scalar_one_or_none()
+            if collection is None or collection.project_id not in effective_scope_project_ids:
+                raise ResearchError(404, "collection_not_found", "知识库不存在或不属于当前检索范围")
+            top_k = max(1, min(10, int(collection.top_k or DEFAULT_TOP_K)))
+            retrieval_mode = collection.retrieval_mode if collection.retrieval_mode in RETRIEVAL_MODES else "hybrid"
+        query_plan["collection_scope"] = {
+            "collection_id": collection_id, "name": collection.name,
+            "top_k": top_k, "retrieval_mode": retrieval_mode,
+        }
+        query_plan["scope_note"] = "；".join(filter(None, [
+            query_plan.get("scope_note", ""),
+            f"已按知识库《{collection.name}》的检索设置：TopK {top_k} · {RETRIEVAL_MODE_LABELS[retrieval_mode]}",
+        ]))
     matches = search_confirmed(
-        user_id, project_id, message, cross_project_ids=cross_project_ids,
+        user_id, project_id, message, cross_project_ids=effective_cross_ids,
         query_confidentiality=query_confidentiality, limit=100, query_plan=query_plan,
         selected_document_ids=selected_document_ids, allow_all_documents=allow_all_documents,
+        collection_id=collection_id, retrieval_mode=retrieval_mode,
     )
     if provider == "external" and gateway.highest_level([query_confidentiality] + [item["confidentiality"] for item in matches]) == "L3":
         raise gateway.PolicyError(403, "l3_external_forbidden", "L3 内容不能连接在线模型；请开启本地保密模式并选择本地生成")
     if query_plan.get("implicit_document_id"):
         title = next((item["title"] for item in matches if item["document_id"] == query_plan["implicit_document_id"]), "")
-        query_plan["scope_note"] = f"已按问题中的方法名限定到《{title}》" if title else "已按问题中的方法名限定检索范围"
+        implicit_note = f"已按问题中的方法名限定到《{title}》" if title else "已按问题中的方法名限定检索范围"
+        query_plan["scope_note"] = "；".join(filter(None, [query_plan.get("scope_note", ""), implicit_note]))
     if query_plan.get("clarification"):
         return {
             "status": "needs_clarification", "conversation_id": conversation_id,
@@ -1088,13 +1200,14 @@ def chat(
                 "task_id": rerank_pending["approval"]["task_id"], "sources": _sources(matches, message)}
     if approval_id and gateway.get(user_id, approval_id)["purpose"] == "科研检索候选重排":
         approval_id = ""
-    if _weak_evidence(matches, message):
+    weak_evidence = _weak_evidence(matches, message)
+    if weak_evidence:
         query_plan["retrieval_warning"] = "；".join(filter(None, [
             query_plan.get("retrieval_warning", ""),
             "来源与问题的词面重合很少，可能并不相关；请核对来源后再采用",
         ]))
     comparison_count = sum(bool(item.get("comparison_entities")) for item in matches)
-    matches = matches[:max(3, comparison_count)]
+    matches = matches[:max(top_k, comparison_count)]
     cross_document = bool(matches) and query_plan.get("intent") != "compare" and len({
         item["document_id"] for item in matches
     }) > 1
@@ -1123,9 +1236,13 @@ def chat(
         answer = ("在线语义检索本次不可用，只能按关键词检索，且找到的内容与问题词面没有交集，无法可靠回答。"
                   "请稍后重试；系统不会据此断言资料中没有该内容。\n\n【请复核，存在幻觉风险】")
         model = "degraded-no-answer-v1"
+    elif weak_evidence and provider == "local":
+        answer = ("检索到的来源与问题几乎没有词面或语义重合，无法形成可靠依据。"
+                  "为避免根据不相关材料作答，本次不作答；请换用资料中的原词重试，或先上传并确认相关资料。\n\n"
+                  "【无法可靠回答，请复核】")
+        model = "insufficient-evidence-v1"
     elif provider == "local":
         top = matches[0]
-        sources = _sources(matches[:1], message, cross_document=cross_document)
         answer = (
             f"根据已确认资料《{top['title']}》“{top['chapter']}”：\n\n{top['content']}\n\n"
             "以上为来源原文摘录，不是新增实验结论。\n\n【请复核，存在幻觉风险】"
@@ -1197,7 +1314,7 @@ def chat(
         "sources": sources, "model": model, "confidentiality": classification,
         "query_plan": query_plan,
         "retrieval_warning": query_plan.get("retrieval_warning", ""),
-        "scope_project_ids": [project_id] + [item for item in (cross_project_ids or []) if item != project_id],
+        "scope_project_ids": effective_scope_project_ids,
     }
 
 

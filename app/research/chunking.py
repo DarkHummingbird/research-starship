@@ -93,14 +93,14 @@ def split_semantic(text: str, *, max_chars: int = 1600, threshold: float = 0.45)
     return chunks
 
 
-def chunk_text(text: str, strategy: str = "auto") -> list[str]:
+def chunk_text(text: str, strategy: str = "auto", max_chars: int | None = None, overlap: int = 200) -> list[str]:
     if strategy not in STRATEGIES:
         raise ValueError("切块方式支持自动、父子递归、递归、固定长度和本地语义")
     if strategy == "fixed":
-        return split_fixed(text)
+        return split_fixed(text, max_chars=max_chars or 5000, overlap=overlap)
     if strategy == "semantic":
-        return split_semantic(text)
-    return split_recursive(text)
+        return split_semantic(text, max_chars=max_chars or 1600)
+    return split_recursive(text, max_chars=max_chars or 1600, overlap=overlap)
 
 
 def parent_metadata(

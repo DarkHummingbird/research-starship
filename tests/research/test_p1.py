@@ -131,7 +131,7 @@ def test_tutorial_fixed_questions_hit_expected_chapters(client, user, research_d
     for question, chapter in cases:
         result = ask(client, user, project["id"], question)
         assert result["sources"], question
-        assert len(result["sources"]) == 1
+        assert 1 <= len(result["sources"]) <= 3
         assert result["sources"][0]["chapter"] == chapter
 
 

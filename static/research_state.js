@@ -99,17 +99,17 @@ function renderNextStep() {
       };
     } else if (summary.ready) {
       step = {
-        action: "review", label: `确认 ${summary.ready} 份资料`, title: `有 ${summary.ready} 份资料等你确认`,
+        action: "library", label: `确认 ${summary.ready} 份资料`, title: `有 ${summary.ready} 份资料等你确认`,
         description: "解析和结构化处理已就绪；核对来源后再决定是否进入正式课题知识。", context: `${summary.ready} 份可人工确认`,
       };
     } else if (summary.actionRequired) {
       step = {
-        action: "review", label: "处理资料问题", title: `有 ${summary.actionRequired} 份资料需要先处理问题`,
+        action: "library", label: "处理资料问题", title: `有 ${summary.actionRequired} 份资料需要先处理问题`,
         description: "扫描识别或分析失败不能直接确认入库；请查看错误、处理识别或重新分析。", context: `${summary.actionRequired} 份需要人工处理`,
       };
     } else if (projectState.counts.pending_review) {
       step = {
-        action: "review", label: "复核来源变化", title: `有 ${projectState.counts.pending_review} 项关联内容需要复核`,
+        action: "library", label: "复核来源变化", title: `有 ${projectState.counts.pending_review} 项关联内容需要复核`,
         description: "来源变化不会自动改写结论；核对引文后再决定是否恢复。", context: `${projectState.counts.pending_review} 项待复核`,
       };
     } else if (summary.processing) {
@@ -563,7 +563,11 @@ $("nextStepAction").addEventListener("click", async () => {
   const action = $("nextStepAction").dataset.action;
   try {
     if (action === "project") $("newProjectButton").click();
-    else if (action === "question") $("researchQuestion").focus();
+    else if (action === "question") {
+      const details = $("homeDetails");
+      if (details) details.open = true;
+      $("researchQuestion").focus();
+    }
     else if (action === "next") $("nextAction").focus();
     else if (action === "add") { await window.researchSwitchView?.("library"); $("fileInput").focus(); }
     else if (action === "review") { await window.researchSwitchView?.("review"); $("viewTitle").focus(); }

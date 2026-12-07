@@ -24,11 +24,12 @@ def import_document(
     confidentiality: str = "L2",
     document_type: str | None = None,
     source_uri: str = "",
-    chunking_strategy: str = "auto",
+    chunking_strategy: str = "",
+    collection_id: str = "",
     conn: Session | None = None,
     index: bool = True,
 ) -> dict[str, Any]:
-    from app.research.service import ResearchError, _project
+    from app.research.service import ResearchError, _default_collection, _project
 
     if confidentiality not in gateway.LEVELS:
         raise ResearchError(400, "invalid_confidentiality", "保密等级必须为 L1、L2 或 L3")
@@ -36,6 +37,14 @@ def import_document(
 
     if confidentiality == "L3":
         local_mode.require_l3(user_id)
+    if not chunking_strategy:
+        from app.data_access.research import migration_session
+        with migration_session() as session:
+            if collection_id:
+                row = session.get(store.ResearchCollection, collection_id)
+                chunking_strategy = (row.chunking_strategy if row else "auto") or "auto"
+            else:
+                chunking_strategy = "auto"
     if chunking_strategy == "semantic":
         local_mode.require_enabled(user_id)
     safe_name = Path(filename or "").name
@@ -47,10 +56,17 @@ def import_document(
     digest = hashlib.sha256(content).hexdigest()
     title = safe_name.rsplit(".", 1)[0]
     try:
+        chunk_size, chunk_overlap = 1600, 200
+        if collection_id:
+            from app.data_access.research import migration_session
+            with migration_session() as session:
+                row = session.get(store.ResearchCollection, collection_id)
+                if row:
+                    chunk_size, chunk_overlap = row.chunk_size or 1600, row.chunk_overlap or 200
         parsed = parse_input(
             safe_name, content, document_id=document_id, title=title,
             confidentiality=confidentiality, document_type=document_type,
-            chunking_strategy=chunking_strategy,
+            chunking_strategy=chunking_strategy, chunk_size=chunk_size, chunk_overlap=chunk_overlap,
         )
     except (ValueError, UnicodeDecodeError) as exc:
         raise ResearchError(422, "document_parse_failed", f"文档解析失败：{exc}") from exc
@@ -62,6 +78,18 @@ def import_document(
     stored_path = directory / f"{document_id}-v1-{safe_name}"
     with memory_session(conn) as session:
         _project(session, user_id, project_id)
+        if collection_id:
+            collection = session.execute(select(store.ResearchCollection).where(
+                store.ResearchCollection.id == collection_id,
+                store.ResearchCollection.user_id == user_id,
+                store.ResearchCollection.project_id == project_id,
+            )).scalar_one_or_none()
+            if collection is None:
+                raise ResearchError(404, "collection_not_found", "资料库不存在或不属于当前课题")
+        else:
+            collection = _default_collection(session, user_id, project_id)
+        if not chunking_strategy:
+            chunking_strategy = collection.chunking_strategy or "auto"
         duplicate = session.execute(select(store.ResearchDocument).where(
             store.ResearchDocument.user_id == user_id,
             store.ResearchDocument.project_id == project_id,
@@ -76,7 +104,7 @@ def import_document(
             document_type=actual_type, processing_status=parsed.processing_status,
             embedding_status="not_started", analysis_status="pending" if actual_type == "paper" else "not_required",
             analysis_json="{}", analysis_raw_json="", processing_error="\n".join(parsed.warnings), source_uri=source_uri,
-            extraction_model="",
+            extraction_model="", collection_id=collection.id,
         )
         session.add(row)
         session.flush()

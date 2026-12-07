@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+import json
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.auth import require_user
 from app.research import gateway, service, store
@@ -87,6 +88,7 @@ class ChatBody(BaseModel):
     query_plan: dict[str, Any] | None = None
     selected_document_ids: list[str] = Field(default_factory=list, max_length=5)
     allow_all_documents: bool = False
+    collection_id: str = Field(default="", max_length=64)
 
 
 class DiscussionBody(BaseModel):
@@ -143,7 +145,7 @@ class BatchRetryBody(BaseModel):
 
 
 class GenerationBody(BaseModel):
-    kind: Literal["compare", "ablation", "table", "pseudocode", "review", "latex"]
+    kind: Literal["compare", "ablation", "table", "pseudocode", "review", "latex", "writing"]
     query: str = ""
     document_ids: list[str] = Field(default_factory=list, max_length=10)
     provider: Literal["external", "rag"] = "external"
@@ -377,6 +379,27 @@ def create_project(body: ProjectBody, uid: str = Depends(require_user)):
     return _data(service.create_project(uid, body.name, body.goal, body.notes), "created", 201)
 
 
+class ProjectPatch(BaseModel):
+    shared_project_ids: list[str] = Field(default_factory=list, max_length=20)
+    chunking_strategy: str | None = None
+
+
+@router.patch("/projects/{project_id}")
+def update_project(project_id: str, body: ProjectPatch, uid: str = Depends(require_user)):
+    from app.data_access.research import migration_session
+    with migration_session() as conn:
+        project = service._project(conn, uid, project_id)
+        for shared_id in body.shared_project_ids:
+            if shared_id != project_id:
+                service._project(conn, uid, shared_id)
+        project.shared_project_ids = json.dumps([item for item in body.shared_project_ids if item != project_id])
+        if body.chunking_strategy in {"auto", "parent_recursive", "recursive", "fixed", "semantic"}:
+            project.chunking_strategy = body.chunking_strategy
+        project.updated_at = store.utc_now()
+        conn.commit()
+        return _data(store.model_dict(project))
+
+
 @router.get("/projects/{project_id}")
 def project_detail(project_id: str, uid: str = Depends(require_user)):
     items = service.list_projects(uid)
@@ -467,13 +490,53 @@ def save_synthesis_note(generation_id: str, body: SaveSynthesisBody, uid: str = 
     return _data(synthesis.save_synthesis_note(uid, generation_id, title=body.title), "pending_review", 201)
 
 
+class CollectionBody(BaseModel):
+    name: str
+    chunking_strategy: str = "auto"
+    chunk_size: int = Field(default=1600, ge=200, le=8000)
+    chunk_overlap: int = Field(default=200, ge=0, le=2000)
+    retrieval_mode: str = "hybrid"
+    top_k: int = Field(default=3, ge=1, le=10)
+
+    @field_validator("retrieval_mode")
+    @classmethod
+    def _retrieval_mode_supported(cls, value: str) -> str:
+        if value not in service.RETRIEVAL_MODES:
+            raise ValueError("检索方式必须为 hybrid、vector 或 lexical")
+        return value
+
+
+@router.get("/projects/{project_id}/collections")
+def collections(project_id: str, uid: str = Depends(require_user)):
+    return _data({"items": service.list_collections(uid, project_id)})
+
+
+@router.post("/projects/{project_id}/collections")
+def create_collection(project_id: str, body: CollectionBody, uid: str = Depends(require_user)):
+    return _data(service.create_collection(uid, project_id, body.name, chunking_strategy=body.chunking_strategy, chunk_size=body.chunk_size, chunk_overlap=body.chunk_overlap, retrieval_mode=body.retrieval_mode, top_k=body.top_k), "created", 201)
+
+
+@router.patch("/collections/{collection_id}")
+def update_collection(collection_id: str, body: CollectionBody, uid: str = Depends(require_user)):
+    from app.data_access.research import migration_session
+    with migration_session() as conn:
+        row = conn.get(store.ResearchCollection, collection_id)
+        if row is None or row.user_id != uid:
+            raise service.ResearchError(404, "collection_not_found", "知识库不存在")
+        for key in ("chunking_strategy", "chunk_size", "chunk_overlap", "retrieval_mode", "top_k"):
+            setattr(row, key, getattr(body, key))
+        conn.commit()
+        return _data(store.model_dict(row))
+
+
 @router.post("/projects/{project_id}/documents")
 async def import_document(
     project_id: str,
     file: UploadFile = File(...),
     confidentiality: Literal["L1", "L2", "L3"] = Form("L2"),
     document_type: Literal["tutorial", "paper", "repository"] | None = Form(None),
-    chunking_strategy: Literal["auto", "parent_recursive", "recursive", "fixed", "semantic"] = Form("auto"),
+    chunking_strategy: Literal["auto", "parent_recursive", "recursive", "fixed", "semantic"] | None = Form(None),
+    collection_id: str = Form(""),
     uid: str = Depends(require_user),
 ):
     content = await file.read(MAX_FILE_BYTES + 1)
@@ -481,7 +544,7 @@ async def import_document(
     item = service.import_document(
         uid, project_id, filename=file.filename or "", content=content,
         confidentiality=confidentiality, document_type=document_type,
-        chunking_strategy=chunking_strategy,
+        chunking_strategy=chunking_strategy or "", collection_id=collection_id,
     )
     return _data(item, "pending_review", 201)
 
@@ -637,6 +700,26 @@ def discussion(project_id: str, body: DiscussionBody, uid: str = Depends(require
     ))
 
 
+@router.post("/projects/{project_id}/discussion/stream")
+def discussion_stream(project_id: str, body: DiscussionBody, uid: str = Depends(require_user)):
+    from fastapi.responses import StreamingResponse
+    result = service.discuss(
+        uid, project_id, message=body.message, conversation_id=body.conversation_id,
+        history=body.history, model_id=body.model_id,
+        query_confidentiality=body.query_confidentiality, task_id=body.task_id, approval_id=body.approval_id,
+    )
+    if result.get("status") != "answered":
+        return _data(result)
+    answer = result["answer"]
+    def generate():
+        import re
+        for part in re.split(r"(?<=[。！？!?；;])\s*", answer):
+            if part:
+                yield f"data: {json.dumps({'text': part}, ensure_ascii=False)}\n\n"
+        yield f"data: {json.dumps({'done': True, 'conversation_id': result['conversation_id']}, ensure_ascii=False)}\n\n"
+    return StreamingResponse(generate(), media_type="text/event-stream")
+
+
 @router.get("/projects/{project_id}/discussions")
 def discussions(project_id: str, uid: str = Depends(require_user)):
     return _data({"items": service.list_discussions(uid, project_id)})
@@ -676,7 +759,7 @@ def chat(project_id: str, body: ChatBody, uid: str = Depends(require_user)):
         cross_project_ids=body.cross_project_ids, provider=body.provider, model_id=body.model_id,
         query_confidentiality=body.query_confidentiality, task_id=body.task_id, approval_id=body.approval_id,
         query_plan=body.query_plan, selected_document_ids=body.selected_document_ids,
-        allow_all_documents=body.allow_all_documents,
+        allow_all_documents=body.allow_all_documents, collection_id=body.collection_id,
     )
     return _data(result, result["status"])
 
@@ -814,12 +897,14 @@ def create_generation_task(project_id: str, body: GenerationBody, uid: str = Dep
 async def create_document_task(project_id: str, file: UploadFile = File(...),
     confidentiality: Literal["L1", "L2", "L3"] = Form("L2"),
     document_type: Literal["tutorial", "paper", "repository"] | None = Form(None),
-    chunking_strategy: Literal["auto", "parent_recursive", "recursive", "fixed", "semantic"] = Form("auto"),
+    chunking_strategy: Literal["auto", "parent_recursive", "recursive", "fixed", "semantic"] | None = Form(None),
+    collection_id: str = Form(""),
     uid: str = Depends(require_user)):
     from app.research.async_tasks import create, stage
     from app.data_access.research import migration_session
     with migration_session() as conn:
-        service._project(conn, uid, project_id)
+        project = service._project(conn, uid, project_id)
+        chunking_strategy = chunking_strategy or ""
     content = await file.read(MAX_FILE_BYTES + 1)
     await file.close()
     staged = stage(uid, content, MAX_FILE_BYTES)

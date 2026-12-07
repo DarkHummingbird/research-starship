@@ -22,7 +22,7 @@ assert.match(js, /provider: \$\("synthesisProvider"\)\.value/);
 assert.match(js, /status === "awaiting_outbound_approval"/);
 assert.match(js, /未自动修改基线/);
 assert.match(js, /尚未进入正式检索/);
-assert.match(main, /home: \["持续研究", "课题首页"/);
+assert.match(main, /home: \["科研工作台", "工作台"/);
 assert.match(main, /window\.researchShowApproval = showApproval/);
 assert.match(main, /window\.researchRefreshPendingCount = renderDocumentList/);
 assert.match(html, /id="projectMenuOptions" class="project-menu-options" role="listbox"/);
@@ -43,7 +43,7 @@ assert.match(js, /button\.disabled = true;\n  try \{\n    await api\(`\/api\/res
 assert.match(js, /window\.researchRefreshDocuments\?\.\(\)/);
 assert.match(js, /experiment\.result_source_refs/);
 assert.match(js, /projectState\.todo/);
-assert.match(main, /发送规模/);
+assert.match(main, /本次发送/);
 assert.match(html, /id="localModeEnabled" type="checkbox" role="switch"/);
 assert.match(html, /从 arXiv 导入论文/);
 assert.match(html, /从 GitHub 导入仓库资料/);

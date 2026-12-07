@@ -168,6 +168,8 @@ def parse_markdown(
     title: str,
     confidentiality: str,
     chunking_strategy: str = "auto",
+    chunk_size: int = 1600,
+    chunk_overlap: int = 200,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     heading_title = next((line[2:].strip() for line in lines if line.startswith("# ")), "")
@@ -192,7 +194,7 @@ def parse_markdown(
     entries: list[dict[str, Any]] = []
     for section_ordinal, (section_title, content_lines) in enumerate(sections, 1):
         content = "\n".join(content_lines).strip()
-        parts = chunk_text(content, chunking_strategy)
+        parts = chunk_text(content, chunking_strategy, max_chars=chunk_size, overlap=chunk_overlap)
         for part_index, part in enumerate(parts, 1):
             ordinal = len(chunks) + 1
             chapter = section_title + (f"（片段 {part_index}）" if len(parts) > 1 else "")

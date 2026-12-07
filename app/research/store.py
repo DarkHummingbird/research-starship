@@ -22,6 +22,7 @@ from app.data_access.research import (
     ResearchMemory,
     ResearchMessage,
     ResearchOutboundApproval,
+    ResearchCollection,
     ResearchProject,
     ResearchSecurityEvent,
     data_dir,
@@ -36,7 +37,7 @@ __all__ = [
     "ResearchBatch", "ResearchBatchItem", "ResearchAsyncTask", "ResearchChange", "ResearchChunk", "ResearchConflict",
     "ResearchConversation", "ResearchDocument", "ResearchDocumentVersion", "ResearchEmbedding", "ResearchExperiment", "ResearchStateEntry", "ResearchUserSetting",
     "ResearchGeneration", "ResearchMemory", "ResearchMessage", "ResearchOutboundApproval",
-    "ResearchProject", "ResearchSecurityEvent", "data_dir", "db_path", "init_db",
+    "ResearchCollection", "ResearchProject", "ResearchSecurityEvent", "data_dir", "db_path", "init_db",
     "model_dict", "utc_now", "json_value", "public_document", "public_approval",
 ]
 

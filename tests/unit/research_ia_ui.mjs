@@ -57,12 +57,12 @@ const get = (id) => {
   if (!nodes.has(id)) nodes.set(id, new Node('div', id));
   return nodes.get(id);
 };
-const views = ['home', 'library', 'review', 'chat', 'data'].map((name) => {
+const views = ['home', 'discussion', 'library', 'chat', 'writing', 'data'].map((name) => {
   const node = get(`${name}View`);
   node.dataset.view = name;
   return node;
 });
-const navButtons = ['home', 'library', 'review', 'chat', 'data'].map((name) => {
+const navButtons = ['home', 'discussion', 'library', 'chat', 'writing', 'data'].map((name) => {
   const node = new Node('button');
   node.dataset.viewTarget = name;
   return node;
@@ -144,19 +144,18 @@ assert.equal(sourceCards.length, 2);
 assert.equal(sourceCards[0].open, true);
 assert.notEqual(sourceCards[1].open, true);
 
-assert.equal(get('homeView').hidden, false);
+assert.equal(get('discussionView').hidden, false);
 assert.equal(get('libraryView').hidden, true);
-assert.equal(get('reviewView').hidden, true);
-assert.equal(navButtons[0].getAttribute('aria-current'), 'page');
+assert.equal(navButtons[1].getAttribute('aria-current'), 'page');
 assert.equal(get('localModeEnabled').checked, false);
 assert.match(get('localModeStatus').textContent, /默认关闭/);
 
-await vm.runInContext('switchView("review")', context);
-assert.equal(get('libraryView').hidden, true);
-assert.equal(get('reviewView').hidden, false);
-assert.equal(get('documentPreview').parentElement, get('reviewPreviewMount'));
+await vm.runInContext('switchView("library")', context);
+assert.equal(get('libraryView').hidden, false);
+assert.equal(get('discussionView').hidden, true);
+assert.equal(get('documentPreview').parentElement, get('libraryPreviewMount'));
 assert.equal(navButtons[2].getAttribute('aria-current'), 'page');
-assert.equal(navButtons[0].getAttribute('aria-current'), null);
+assert.equal(navButtons[1].getAttribute('aria-current'), null);
 
 vm.runInContext(`
   state.documents = [
@@ -177,7 +176,6 @@ assert.equal(get('pendingNavCount').classList.contains('has-items'), true);
 await vm.runInContext('switchView("library")', context);
 assert.equal(get('documentPreview').parentElement, get('libraryPreviewMount'));
 assert.equal(get('libraryView').hidden, false);
-assert.equal(get('reviewView').hidden, true);
 
 vm.runInContext('toast("已保存到正式记忆")', context);
 assert.equal(get('receiptText').textContent, '已保存到正式记忆');
@@ -223,7 +221,7 @@ await vm.runInContext('loadCapabilities()', context);
 get('queryLevel').value = 'L3';
 await get('queryLevel').fire('change');
 assert.equal(get('provider').value, 'rag');
-assert.equal(get('modelField').hidden, true);
+assert.equal(get('modelId').hidden, true);
 
 const noteRoot = new Node('article');
 context.noteRoot = noteRoot;

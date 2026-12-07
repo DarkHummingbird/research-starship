@@ -42,17 +42,13 @@
   <main class="shell">
     <aside class="sidebar" aria-label="科研工作区导航">
       <nav class="primary-nav" aria-label="工作区">
-        <button class="nav-item active" type="button" data-view-target="home" aria-current="page">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM8 8h8M8 12h8M8 16h5"/></svg>
-          <span>课题首页</span>
+        <button class="nav-item" type="button" data-view-target="discussion">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/><path d="M8 9h8M8 12h5"/></svg>
+          <span>对话</span>
         </button>
         <button class="nav-item" type="button" data-view-target="library">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H11v16H6.5A2.5 2.5 0 0 0 4 21.5zM20 5.5A2.5 2.5 0 0 0 17.5 3H13v16h4.5a2.5 2.5 0 0 1 2.5 2.5z"/></svg>
           <span>资料库</span>
-        </button>
-        <button class="nav-item" type="button" data-view-target="review">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h10M9 12h10M9 19h10M3.5 5l1 1 2-2M3.5 12l1 1 2-2M3.5 19l1 1 2-2"/></svg>
-          <span>待我确认</span><span id="pendingNavCount" class="nav-count" aria-label="0 项待确认">0</span>
         </button>
         <button class="nav-item" type="button" data-view-target="chat">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15a3 3 0 0 1-3 3H9l-5 3v-6a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3h11a3 3 0 0 1 3 3z"/></svg>
@@ -61,10 +57,6 @@
         <button class="nav-item" type="button" data-view-target="writing">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
           <span>写作与辅助</span>
-        </button>
-        <button class="nav-item" type="button" data-view-target="discussion">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/><path d="M8 9h8M8 12h5"/></svg>
-          <span>自由讨论</span>
         </button>
         <button class="nav-item" type="button" data-view-target="data">
           <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/></svg>
@@ -99,15 +91,16 @@
       <div id="receipt" class="receipt" hidden><span id="receiptText" role="status" aria-live="polite" aria-atomic="true"></span><button id="dismissReceipt" class="quiet-button" type="button" aria-label="关闭操作回执">关闭</button></div>
 
       <div id="homeView" data-view="home">
+        <section id="productIntro" class="panel intro-panel">
+          <h3>科研星舰：带证据的科研工作台</h3>
+          <p>导入论文或资料，人工确认后提问、比较、写作；每条回答都能回到原文核对。</p>
+          <ol><li>创建课题</li><li>上传并确认资料</li><li>开始提问或写作</li></ol>
+          <button id="dismissIntro" type="button" class="quiet-button">知道了</button>
+        </section>
         <section id="nextStepPanel" class="panel next-step-panel" aria-labelledby="nextStepTitle">
-          <div class="next-step-copy"><p class="next-step-eyebrow">现在只需要做这一步</p><h3 id="nextStepTitle">先创建一个研究课题</h3><p id="nextStepDescription">课题会独立保存资料、研究状态和实验复盘。</p></div>
+          <div class="next-step-copy"><p class="next-step-eyebrow">建议下一步</p><h3 id="nextStepTitle">先创建一个研究课题</h3><p id="nextStepDescription">课题会独立保存资料、研究状态和实验复盘。</p></div>
           <div class="next-step-action"><span id="nextStepContext" class="tag">开始研究</span><button id="nextStepAction" class="primary" type="button" data-action="project">创建课题</button></div>
         </section>
-        <div class="home-actions">
-          <button type="button" class="primary" data-home-action="library">导入资料</button>
-          <button type="button" data-home-action="chat">提问</button>
-          <button type="button" data-home-action="writing">写作与辅助</button>
-        </div>
         <details id="homeDetails" class="home-details"><summary>课题详情（研究状态、条目与实验卡片）</summary>
         <section class="panel project-state-panel" aria-labelledby="projectStateTitle">
           <div class="panel-heading"><div><h3 id="projectStateTitle">当前研究状态</h3><p>重开课题后，从这里继续。事实与 AI 建议分开保存。</p></div><span id="projectStateCounts" class="tag">0 项待复核</span></div>
@@ -158,21 +151,46 @@
 
       <div id="libraryView" data-view="library">
         <section class="panel import-panel" aria-labelledby="importTitle">
-          <div class="panel-heading"><div><h3 id="importTitle">添加资料</h3><p>默认按论文读取并自动整理，原件不会被改写。</p></div><span class="tag">PDF、DOCX、Markdown、TeX、CSV、HTML</span></div>
+          <div class="library-db-bar"><span>当前课题：<strong id="libraryProjectName">未选择</strong></span><select id="collectionSelect" aria-label="选择知识库"></select><input id="newCollectionName" placeholder="新知识库名称" aria-label="新知识库名称" hidden /><button id="libraryNewProject" class="primary" type="button">新建知识库</button></div>
+          <details id="dbSettings" class="panel secondary-panel"><summary>知识库设置（切块与检索）</summary>
+            <label>默认切块方式<select id="dbChunking"><option value="auto">自动处理（推荐）</option><option value="parent_recursive">按父子递归拆分</option><option value="recursive">按段落递归拆分</option><option value="fixed">按固定长度拆分</option><option value="semantic">按语义拆分（本机处理）</option></select></label>
+            <div class="advanced-grid"><label>分段最大长度<input id="dbChunkSize" type="number" value="1600" min="200" max="8000" /></label><label>分段重叠<input id="dbChunkOverlap" type="number" value="200" min="0" max="2000" /></label></div>
+            <div class="advanced-grid"><label>检索方式<select id="dbRetrievalMode"><option value="hybrid">混合检索（推荐）</option><option value="vector">仅向量检索</option><option value="lexical">仅关键词检索</option></select></label><label>返回来源数 TopK<input id="dbTopK" type="number" value="3" min="1" max="10" /></label></div>
+            <p id="dbRetrievalInfo" class="source-entry-description">Embedding 与 Rerank 使用当前在线配置，可在“数据与隐私”中查看。</p>
+            <button id="saveDbSettings" class="primary" type="button">保存设置</button>
+          </details>
+          <p id="uploadGuard" class="warning" hidden>请先新建或选择一个资料库，再上传资料。</p>
+          <div class="panel-heading"><div><h3 id="importTitle">第一步：上传资料</h3><p>默认按论文读取并自动整理，原件不会被改写。</p></div><span class="tag">PDF、DOCX、Markdown、TeX、CSV、HTML</span></div>
           <form id="uploadForm" class="upload-form">
-            <label class="file-picker"><span>选择研究资料</span><input id="fileInput" type="file" accept=".pdf,.docx,.md,.markdown,.tex,.csv,.html,.htm" required /></label>
-            <label>资料保密程度<select id="confidentiality"><option value="L1">公开资料：可使用已启用的外部服务</option><option value="L2" selected>内部资料（默认）：外发前需确认</option><option value="L3">保密资料：仅本机处理</option></select></label>
+            <label class="file-picker"><span>选择研究资料</span><input id="fileInput" type="file" accept=".pdf,.docx,.md,.markdown,.tex,.csv,.html,.htm" /></label>
+            <label class="file-picker"><span>选择文件夹</span><input id="folderInput" type="file" webkitdirectory multiple /></label>
+            <label>资料保密级别<select id="confidentiality"><option value="L1">公开资料：可使用已启用的外部服务</option><option value="L2" selected>内部资料（默认）：外发前需确认</option><option value="L3">保密资料：仅本机处理</option></select></label>
             <button class="primary" type="submit">上传并自动分析</button>
             <details class="advanced-settings"><summary>高级设置</summary><div class="advanced-grid"><label>资料类型<select id="documentType"><option value="paper">论文/研究资料</option><option value="tutorial">教程</option><option value="repository">仓库资料</option></select></label><label>内容拆分方式<select id="chunkingStrategy"><option value="auto">自动处理（推荐）</option><option value="recursive">按段落递归拆分</option><option value="fixed">按固定长度拆分</option><option value="semantic">按语义拆分（本机处理）</option></select></label></div></details>
           </form>
           <div class="source-entry-list">
             <details class="external-sources"><summary><span>从 arXiv 导入论文</span><small>检索公开论文，选择后下载 PDF</small></summary><p class="source-entry-description">按论文 ID 和版本保存来源，解析章节、方法、指标与引文；确认前不会进入正式检索。</p><form id="arxivForm" class="source-form"><label>论文关键词<input id="arxivQuery" placeholder="例如：retrieval augmented generation" required /></label><button type="submit">检索候选论文</button><div id="arxivCandidates" class="candidate-list" tabindex="-1" aria-label="论文检索结果"></div></form></details>
             <details class="external-sources"><summary><span>从 GitHub 导入仓库资料</span><small>读取公开仓库的文档或代码</small></summary><p class="source-entry-description">来源绑定固定 commit，可选择 README、项目文档或代码文件；按仓库资料处理，不套用论文分析。</p><form id="githubForm" class="source-form"><label>仓库地址<input id="githubRepo" placeholder="owner/repository" required /></label><label>指定文件（可选，逗号分隔）<input id="githubPaths" placeholder="README.md,pyproject.toml" /></label><button type="submit">读取固定版本并导入</button></form></details>
+            <details class="external-sources"><summary><span>从网页导入公开资料</span><small>导入公开网页正文，不支持需登录页面</small></summary>
+            <form id="discWebpageForm" class="compact-form">
+              <label>公开网页链接（仅 HTTPS，不支持需登录页面）<input id="discWebpageUrl" type="url" required placeholder="https://example.com/paper" /></label>
+              <button class="primary" type="submit">导入到当前课题</button>
+            </form>
+</details>
           </div>
         </section>
+        <section class="panel review-panel" aria-labelledby="reviewTitle">
+          <div class="panel-heading"><div><h3 id="reviewTitle">第二步：人工确认后入库</h3><p>这里只列出待确认资料。核对异常字段和对应原文后，再决定是否保存。</p></div><span id="reviewQueueCount" class="tag">0 项待确认</span></div>
+          <div class="review-layout"><div id="reviewList" class="document-list" aria-label="待确认资料列表"></div><div id="reviewPreviewMount" class="preview-mount"></div></div>
+          <section class="state-review-section" aria-labelledby="stateReviewTitle"><h3 id="stateReviewTitle">关联结论与课题状态复核</h3><p>资料变化不会自动修改结论；请核对后决定保留、修改或废弃。</p><div id="reviewStateList" class="state-list"></div></section>
+        </section>
+
+
+      </div>
+
 
         <section class="panel documents-panel" aria-labelledby="documentsTitle">
-          <div class="panel-heading"><div><h3 id="documentsTitle">当前课题资料</h3><p>选择一份资料，查看内容、来源和确认状态。</p></div><span id="memoryCount" class="tag">0 条课题笔记</span><select id="docStatusFilter" aria-label="按状态筛选"><option value="all">全部</option><option value="pending">待确认</option><option value="approved">已确认</option><option value="deleted">回收站</option></select></div>
+          <div class="panel-heading"><div><h3 id="documentsTitle">当前课题资料</h3><p>选择一份资料，查看内容、来源和确认状态。</p></div><span id="memoryCount" class="tag">0 条课题笔记</span><input id="docSearch" type="search" placeholder="搜索资料标题" aria-label="搜索资料标题" /><select id="docStatusFilter" aria-label="按状态筛选"><option value="all">全部</option><option value="pending">待确认</option><option value="approved">已确认</option><option value="deleted">回收站</option></select></div>
           <div class="document-layout">
             <div id="documentList" class="document-list"><p class="empty">暂无资料。上传后只会进入待确认状态。</p></div>
             <div id="libraryPreviewMount" class="preview-mount">
@@ -204,22 +222,12 @@
             </div>
           </div>
         </section>
-      </div>
-
-      <div id="reviewView" data-view="review" hidden>
-        <section class="panel review-panel" aria-labelledby="reviewTitle">
-          <div class="panel-heading"><div><h3 id="reviewTitle">需要确认的内容</h3><p>这里只列出待确认资料。核对异常字段和对应原文后，再决定是否保存。</p></div><span id="reviewQueueCount" class="tag">0 项待确认</span></div>
-          <div class="review-layout"><div id="reviewList" class="document-list" aria-label="待确认资料列表"></div><div id="reviewPreviewMount" class="preview-mount"></div></div>
-          <section class="state-review-section" aria-labelledby="stateReviewTitle"><h3 id="stateReviewTitle">关联结论与课题状态复核</h3><p>资料变化不会自动修改结论；请核对后决定保留、修改或废弃。</p><div id="reviewStateList" class="state-list"></div></section>
-        </section>
-      </div>
-
       <div id="chatView" data-view="chat" hidden>
         <section class="panel chat-panel" aria-labelledby="chatTitle">
           <div class="panel-heading"><div><h3 id="chatTitle">基于当前课题提问</h3><p>只使用已经确认的资料；回答附来源，没有依据时会明确说明。</p></div><span id="conversationLabel" class="tag">尚未开始</span></div>
           <div class="chat-workspace">
             <div class="chat-main">
-          <details class="scope-settings"><summary>检索范围</summary><div class="scope-card"><p id="scopeDescription">尚未选择课题</p><div id="crossProjectList"></div><p id="paperScopeHint" hidden>只在这些资料内检索（可选，最多 5 份）</p><div id="paperScopeList"></div></div></details>
+          <details class="scope-settings"><summary>检索范围</summary><div class="scope-card"><p id="scopeDescription">尚未选择课题</p><label class="scope-collection">知识库<select id="chatCollectionSelect" class="composer-select" aria-label="按知识库检索"><option value="">全部资料库</option></select></label><div id="crossProjectList"></div><button id="saveSharedScope" type="button" class="quiet-button">保存为默认共享资料库</button><p id="paperScopeHint" hidden>只在这些资料内检索（可选，最多 5 份）</p><div id="paperScopeList"></div></div></details>
           <details id="conversationHistory" class="conversation-history"><summary>历史会话</summary><div id="conversationList" class="conversation-list"></div></details>
           <div id="chatLog" class="chat-log" role="log" aria-live="polite"><p class="empty">可以从“这篇资料采用了什么方法，依据在哪里？”开始。</p></div>
           <p id="chatDataGuard" class="chat-data-guard" hidden>当前课题还没有已确认资料，提问前请先上传并确认。<button id="chatDataGuardGo" type="button">去上传资料</button></p>
@@ -227,9 +235,9 @@
             <label for="question">你的问题</label>
             <textarea id="question" rows="3" required placeholder="例如：这篇论文的核心方法是什么？请给出原文依据。"></textarea>
             <div class="chat-options">
-              <label>回答方式<select id="provider"><option value="local">显示原文依据</option><option value="rag">本地生成回答</option><option value="external">在线生成回答（按保密等级确认）</option></select></label>
-              <label id="modelField" hidden>在线模型<select id="modelId" aria-label="选择在线模型"></select></label>
-              <label>问题的保密程度<select id="queryLevel"><option value="L1">公开</option><option value="L2" selected>内部</option><option value="L3">保密</option></select></label>
+              <select id="provider" class="composer-select" aria-label="回答方式"><option value="local">原文依据</option><option value="rag">本地生成</option><option value="external">在线生成</option></select>
+              <select id="modelId" class="composer-select" aria-label="在线模型" hidden></select>
+              <details class="composer-advanced"><summary>保密</summary><select id="queryLevel" class="composer-select" aria-label="保密级别"><option value="L1">公开</option><option value="L2" selected>内部</option><option value="L3">保密</option></select></details>
               <button id="sendQuestion" class="primary" type="submit">提问</button>
             </div>
             <p class="chat-privacy-note">在线生成会先把问题发给所选模型；每次外发前都会列出具体内容，确认后才会发送。</p>
@@ -242,10 +250,18 @@
             </aside>
           </div>
         </section>
+      </div>
 
       <div id="writingView" data-view="writing" hidden>
         <section class="panel" aria-labelledby="writingTitle">
-          <div class="panel-heading"><div><h3 id="writingTitle">写作与辅助</h3><p>论文段落、回复审稿人、对比表、邮件通知、实验设想与跨文献综合；生成内容仍需核对。</p></div></div>
+          <div id="writingChatLog" class="chat-log" role="log" aria-live="polite"><p class="empty">直接说你要写什么，例如："基于所选资料写一段研究背景"。下方可指定资料和模板。</p></div>
+          <form id="writingChatForm" class="chat-form">
+            <label for="writingChatInput">写作要求</label>
+            <textarea id="writingChatInput" rows="2" placeholder="例如：基于所选资料写一段研究背景"></textarea>
+            <div class="chat-options"><button id="sendWritingChat" class="primary" type="submit">生成</button></div>
+          </form>
+          <details class="panel secondary-panel"><summary>高级设置（资料、模板与其他生成类型）</summary>
+          <div class="panel-heading"><div><h3 id="writingTitle">写作与辅助</h3><p>基于你已确认的资料生成，带来源、可归档；和自由讨论不同，这里的内容必须能回到论文。</p></div></div>
         <details class="panel secondary-panel">
           <summary><span>跨文献综合</span><small>选择已确认资料，逐项保留来源并核对可比性</small></summary>
           <form id="synthesisForm" class="synthesis-form">
@@ -258,10 +274,12 @@
           <div id="synthesisResult" hidden><p id="synthesisCoverage" class="state-summary"></p><pre id="synthesisContent" class="preview-content"></pre><div id="synthesisSummary"></div><div id="synthesisSources" class="synthesis-sources" aria-label="综合来源表"></div><p id="synthesisRisk" class="warning" hidden>请复核，存在幻觉风险。在线综合中的具体句子须对照上方来源表核验，不能仅凭模型表述入库。</p><button id="saveSynthesisNote" type="button">保存为待确认课题笔记</button></div>
         </details>
 
-        <details class="panel secondary-panel">
+        <details class="panel secondary-panel" open>
           <summary><span>研究辅助</span><small>实验设想、记忆对照与表格；生成内容仍需核对</small></summary>
           <form id="generationForm" class="generation-form">
-            <label>辅助类型<select id="generationKind"><option value="ablation">消融实验设想</option><option value="compare">记忆对照</option><option value="table">对比表格</option><option value="pseudocode">伪代码</option><option value="review">模拟审稿</option><option value="writing">写作草稿</option></select></label>
+            <label>辅助类型<select id="generationKind"><option value="ablation">消融实验设想</option><option value="compare">记忆对照</option><option value="table">对比表格</option><option value="pseudocode">伪代码</option><option value="review">模拟审稿</option><option value="writing">研究写作（论文段落/审稿回复）</option></select></label>
+            <fieldset><legend>使用资料（已确认）</legend><div id="generationDocuments" class="synthesis-documents"></div></fieldset>
+            <label>写作模板<select id="writingTemplate"><option value="">不使用模板</option><option value="研究背景">研究背景</option><option value="相关工作">相关工作</option><option value="审稿回复">审稿回复</option></select></label>
             <label>目标或问题<textarea id="generationQuery" rows="2" placeholder="例如：设计去除证据过滤的消融实验"></textarea></label>
             <label>生成方式<select id="generationProvider"><option value="external" selected>在线模型（默认）</option><option value="rag">本地模型</option></select></label>
             <label id="generationModelField">在线模型<select id="generationModel" aria-label="研究辅助在线模型"></select></label>
@@ -269,40 +287,26 @@
           </form>
           <div id="generationResult" hidden><pre id="generationContent" class="preview-content"></pre><div class="button-row"><button id="correctGeneration" hidden type="button">修正并重新校验</button><button id="archiveGeneration" type="button">整理为待确认资料</button><button id="exportGeneration" type="button">导出本地文件</button><a id="downloadGeneration" class="text-link" hidden download>下载已导出文件</a></div></div>
         </details>
-      </div>
-
+          </details>
         </section>
-        </div>
       </div>
 
       <div id="discussionView" data-view="discussion" hidden>
         <section class="panel chat-panel" aria-labelledby="discussionTitle">
-          <div class="panel-heading"><div><h3 id="discussionTitle">自由讨论</h3></div><button id="newDiscussionButton" type="button" class="quiet-button">新讨论</button><div><p>不读取课题资料，用于头脑风暴、解释概念和方案讨论；需要依据论文时请回到课题问答。</p></div></div>
+          <div class="panel-heading discussion-heading"><div><h3 id="discussionTitle">对话</h3><p>随便聊，不保证依据；需要论文证据请用课题问答。</p></div><button id="newDiscussionButton" type="button" class="quiet-button">新讨论</button></div>
+          <details id="discussionHistory" class="conversation-history"><summary>历史讨论与问答</summary><div id="discussionList" class="conversation-list"></div></details>
           <div id="discussionLog" class="chat-log" role="log" aria-live="polite"><p class="empty">可以从"帮我理清这个问题的研究思路"开始。</p></div>
           <form id="discussionForm" class="chat-form">
             <label for="discussionInput">你的问题</label>
             <textarea id="discussionInput" rows="3" required placeholder="例如：帮我把这个研究问题拆成几个可验证的假设"></textarea>
             <div class="chat-options">
-              <label>在线模型<select id="discussionModel" aria-label="自由讨论在线模型"></select></label>
-              <label>保密程度<select id="discussionLevel"><option value="L1">公开</option><option value="L2" selected>内部</option></select></label>
+              <label class="composer-toggle"><input id="useResearchDocs" type="checkbox" />使用课题资料</label><select id="discussionDocScope" class="composer-select" aria-label="选择资料" hidden><option value="">全部资料</option></select><select id="discussionModel" class="composer-select" aria-label="在线模型"></select>
+              <details class="composer-advanced"><summary>保密</summary><select id="discussionLevel" class="composer-select" aria-label="保密级别"><option value="L1">公开</option><option value="L2" selected>内部</option></select></details>
               <button id="sendDiscussion" class="primary" type="submit">发送</button>
             </div>
           </form>
           <details class="panel secondary-panel">
-            <summary><span>工作动作</span><small>创建提醒、从网页导入资料</small></summary>
-            <form id="discReminderForm" class="compact-form">
-              <h4>创建提醒</h4>
-              <label>任务名称<input id="discReminderName" required placeholder="例如：每周文献跟踪" /></label>
-              <label>提醒或执行内容<textarea id="discReminderPrompt" rows="2" required></textarea></label>
-              <label>Cron 表达式<input id="discReminderCron" required placeholder="例如：0 8 * * *（每天 8 点）" /></label>
-              <label>时区<input id="discReminderTz" value="Asia/Shanghai" /></label>
-              <button class="primary" type="submit">创建提醒</button>
-            </form>
-            <form id="discWebpageForm" class="compact-form">
-              <h4>从网页导入资料</h4>
-              <label>HTTPS 链接<input id="discWebpageUrl" type="url" required placeholder="https://example.com/paper" /></label>
-              <button class="primary" type="submit">导入到当前课题</button>
-            </form>
+            <summary><span>工作动作</span><small>从网页导入资料</small></summary>
           </details>
         </section>
       </div>
@@ -351,12 +355,12 @@
           </div>
           <p class="empty">在线检查只发送固定测试文本，不发送科研资料。本地组件检测不运行模型。</p>
         </section>
-        <section class="panel backup-panel" aria-labelledby="backupTitle">
+        <details class="panel backup-panel"><summary>轻量导出</summary>
           <div class="panel-heading"><div><h3 id="backupTitle">轻量导出</h3><p>下载课题目录、当前资料信息和有效课题笔记；不含原件、历史版本，也不提供整库恢复。</p></div></div>
           <div class="button-row"><button id="exportLightLibrary" type="button">创建轻量导出</button><a id="downloadLightBackup" class="text-link" hidden download>下载轻量导出文件</a></div>
-        </section>
+        </details>
 
-        <section class="panel governance-panel" aria-labelledby="governanceTitle">
+        <details class="panel governance-panel"><summary>版本与数据记录</summary>
           <div class="panel-heading"><div><h3 id="governanceTitle">版本与数据记录</h3><p>在这里处理当前资料的历史、冲突、撤销和回收站。</p></div><span class="tag">最近 10 次撤销 · 回收站保留 30 天</span></div>
           <div class="review-actions governance-actions"><button id="reindexCurrent" type="button">重建当前资料索引</button><button id="deleteCurrent" class="danger" type="button">将当前资料移入回收站</button></div>
           <div class="governance-grid">

@@ -1,10 +1,9 @@
 const VIEW_CONTENT = {
-  home: ["持续研究", "课题首页", "恢复研究状态，查看已知、未知和下一步。"],
+  home: ["科研工作台", "工作台", "导入资料、提问、写作，或查看下一步建议。"],
   library: ["你的研究资料", "资料库", "导入、阅读并整理当前课题的资料。"],
-  review: ["人工确认", "待我确认", "只处理需要核对的内容，确认后才会进入正式课题知识。"],
-  chat: ["可信回答", "课题问答", "基于当前课题已确认的资料提问，并回到原文核对。"],
+  chat: ["可信回答", "课题问答", "只根据你确认过的资料回答，并回到原文核对。"],
   writing: ["写作与辅助", "写作与辅助", "论文段落、审稿回复、对比表、邮件通知与实验设想。"],
-  discussion: ["自由讨论", "自由讨论", "不读取课题资料，用于头脑风暴、概念解释和方案讨论。"],
+  discussion: ["对话", "对话", "随便聊，不保证依据；需要论文证据时请使用课题问答。"],
   data: ["模型、隐私与数据", "数据与隐私", "统一管理在线模型、本地组件、保密规则、导出和历史版本。"],
 };
 const initialView = window.location.hash.slice(1);
@@ -22,7 +21,7 @@ const state = {
   previewTab: "source",
   pendingChat: null,
   generation: null,
-  view: Object.hasOwn(VIEW_CONTENT, initialView) ? initialView : "home",
+  view: Object.hasOwn(VIEW_CONTENT, initialView) ? initialView : "discussion",
   tasks: new Map(),
   persistedTasks: [],
   asyncTasks: [],
@@ -210,7 +209,7 @@ async function refreshTasks() {
         button.addEventListener("click", async () => {
           try {
             if (state.projectId !== task.project_id) await selectProject(task.project_id);
-            await switchView(item.operation === "reindex" ? "library" : "review");
+            await switchView("library");
             await loadDocuments(item.document_id, "analysis");
             document.querySelector(".task-center").open = false;
             $("documentTitle").focus();
@@ -278,7 +277,7 @@ function applyLocalMode() {
     $('provider').value = $('modelId').children.length ? 'external' : 'local';
   }
   if ($('queryLevel').value === 'L3' && $('provider').value === 'external' && generationReady) $('provider').value = 'rag';
-  $('modelField').hidden = $('provider').value !== 'external';
+  $('modelId').hidden = $('provider').value !== 'external';
   const semantic = $('chunkingStrategy').querySelector?.('option[value="semantic"]');
   if (semantic) semantic.disabled = !mode.semantic_chunking_available;
   if ($('chunkingStrategy').value === 'semantic' && !mode.semantic_chunking_available) $('chunkingStrategy').value = 'auto';
@@ -408,6 +407,13 @@ function renderProjects() {
   const current = state.projects.find((item) => item.id === state.projectId);
   renderProjectMenu(current);
   $("currentProject").textContent = current ? current.name : "请先创建课题";
+  $("libraryProjectName").textContent = current ? current.name : "未选择";
+  $("dbChunking").value = current?.chunking_strategy || "auto";
+  $("chunkingStrategy").value = current?.chunking_strategy || "auto";
+  $("fileInput").disabled = !current;
+  const uploadButton = $("uploadForm").querySelector("button[type=submit]");
+  if (uploadButton) uploadButton.disabled = !current;
+  $("uploadGuard").hidden = !!current;
   $("projectMeta").textContent = current ? (current.goal || "可直接上传资料，研究目标以后再补充。") : "每个课题的资料、审核与记忆独立保存。";
   $("newConversationButton").disabled = !current;
   renderCrossProjects();
@@ -424,6 +430,9 @@ function renderCrossProjects() {
     checkbox.type = "checkbox";
     checkbox.value = project.id;
     checkbox.className = "cross-project";
+    const shared = state.projects.find(item => item.id === state.projectId)?.shared_project_ids || [];
+    const sharedIds = Array.isArray(shared) ? shared : JSON.parse(shared || "[]");
+    checkbox.checked = sharedIds.includes(project.id);
     const text = document.createElement("span");
     text.textContent = `同时检索：${project.name}`;
     label.append(checkbox, text);
@@ -532,10 +541,10 @@ function renderView() {
   $("viewEyebrow").textContent = eyebrow;
   $("viewTitle").textContent = title;
   $("viewDescription").textContent = description;
-  $("batchPending").hidden = state.view !== "review";
+  $("batchPending").hidden = state.view !== "library";
   $("newConversationButton").hidden = state.view !== "chat";
   $("refreshGovernance").hidden = state.view !== "data";
-  const mount = state.view === "review" ? $("reviewPreviewMount") : $("libraryPreviewMount");
+  const mount = $("libraryPreviewMount");
   if ($("documentPreview").parentElement !== mount) mount.append($("documentPreview"));
   renderDocumentList();
   renderPreview();
@@ -569,30 +578,53 @@ async function openConversation(id) {
   setConversation(id);
 }
 
-async function loadConversations() {
-  const list = $("conversationList");
-  if (!state.projectId) { list.replaceChildren(); return; }
-  const result = await api(`/api/research/projects/${state.projectId}/conversations`);
-  const items = result.items || [];
-  list.replaceChildren();
+async function fetchConversationHistory() {
+  const [chats, discussions] = await Promise.all([
+    api(`/api/research/projects/${state.projectId}/conversations`),
+    api(`/api/research/projects/${state.projectId}/discussions`),
+  ]);
+  return [
+    ...(chats.items || []).map(item => ({...item, kind: "chat"})),
+    ...(discussions.items || []).map(item => ({...item, kind: "discussion"})),
+  ].sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
+}
+
+async function openHistoryItem(item) {
+  if (item.kind === "discussion") {
+    if (state.view !== "discussion") await switchView("discussion");
+    await openDiscussion(item.id);
+  } else {
+    if (state.view !== "chat") await switchView("chat");
+    await openConversation(item.id);
+  }
+}
+
+function renderHistoryItems(container, items) {
+  container.replaceChildren();
   if (!items.length) {
-    const empty = document.createElement("p");
-    empty.className = "empty";
-    empty.textContent = "暂无历史会话；提问后会自动保存。";
-    list.append(empty);
+    container.innerHTML = '<p class="empty">暂无历史记录；提问或讨论后会自动保存。</p>';
     return;
   }
   for (const item of items.slice(0, 20)) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "conversation-item";
-    button.textContent = `${item.title || "未命名会话"} · ${(item.created_at || "").slice(0, 10)}`;
-    if (item.id === state.conversationId) button.setAttribute("aria-current", "true");
+    const kind = item.kind === "discussion" ? "讨论" : "问答";
+    const title = (item.title || "未命名会话").replace(/^自由讨论：/, "");
+    button.textContent = `[${kind}] ${title} · ${(item.created_at || "").slice(0, 10)}`;
+    if (item.id === state.conversationId || item.id === state.discussionId) button.setAttribute("aria-current", "true");
     button.addEventListener("click", async () => {
-      try { await openConversation(item.id); } catch (error) { toast(error.message); }
+      try { await openHistoryItem(item); } catch (error) { toast(error.message); }
     });
-    list.append(button);
+    container.append(button);
   }
+}
+
+async function loadConversations() {
+  const list = $("conversationList");
+  if (!state.projectId) { list.replaceChildren(); return; }
+  const items = await fetchConversationHistory();
+  renderHistoryItems(list, items);
 }
 
 async function restoreConversation() {
@@ -620,7 +652,8 @@ async function switchView(view) {
   renderView();
   renderChatGuard();
   if ((view === "home" || view === "chat") && state.projectId) await window.researchLoadState?.(state.projectId);
-  if (["library", "review", "chat"].includes(view) && state.projectId) await loadDocuments();
+  if (["library", "chat"].includes(view) && state.projectId) await loadDocuments();
+  if (["library", "chat"].includes(view) && state.projectId) await loadCollections();
   if (view === "chat" && state.projectId) {
     await loadConversations();
     await restoreConversation();
@@ -646,6 +679,7 @@ async function selectProject(projectId) {
   renderProjects();
   renderView();
   await loadDocuments();
+  await loadCollections();
   if (state.projectId !== projectId) return;
   await loadConversations();
   await restoreConversation();
@@ -686,7 +720,8 @@ function renderDocumentList() {
   const list = $("documentList");
   list.replaceChildren();
   if (!state.documents.length) list.innerHTML = '<p class="empty">暂无资料。上传后只会进入待确认状态。</p>';
-  for (const doc of state.documents.filter(item => filter === "all" || item.status === filter)) list.append(documentButton(doc));
+  const search = ($("docSearch")?.value || "").trim().toLowerCase();
+  for (const doc of state.documents.filter(item => (filter === "all" || item.status === filter) && (!search || item.title.toLowerCase().includes(search)))) list.append(documentButton(doc));
 
   const pending = state.documents.filter((doc) => doc.status === "pending");
   const processing = pending.filter(doc => doc.processing_status === "processing" || ["pending", "processing"].includes(doc.analysis_status));
@@ -702,9 +737,11 @@ function renderDocumentList() {
   if (!pending.length) reviewList.innerHTML = '<p class="empty">没有待确认资料。新上传或重新分析的资料会出现在这里。</p>';
   for (const doc of pending) reviewList.append(documentButton(doc));
   const totalPending = pending.length + (window.researchPendingReviewCount || 0);
-  $("pendingNavCount").textContent = String(totalPending);
-  $("pendingNavCount").setAttribute("aria-label", `${totalPending} 项待确认`);
-  $("pendingNavCount").classList.toggle("has-items", totalPending > 0);
+  if ($("pendingNavCount")) {
+    $("pendingNavCount").textContent = String(totalPending);
+    $("pendingNavCount").setAttribute("aria-label", `${totalPending} 项待确认`);
+    $("pendingNavCount").classList.toggle("has-items", totalPending > 0);
+  }
   $("reviewQueueCount").textContent = `${totalPending} 项待确认`;
   $("batchPending").disabled = !pending.length;
   const project = state.projects.find((item) => item.id === state.projectId);
@@ -728,9 +765,10 @@ async function loadDocuments(preferredId = "", preferredTab = "") {
   state.documents = result.items;
   renderPaperScope();
   renderChatGuard();
+  renderGenerationDocuments();
   await refreshProjects();
   if (sequence !== documentLoadSequence || state.projectId !== requestedProject) return;
-  const candidates = state.view === "review" ? state.documents.filter((doc) => doc.status === "pending") : state.documents;
+  const candidates = state.documents;
   const requestedId = preferredId || (state.document && state.document.id);
   const selected = (candidates.find((doc) => doc.id === requestedId) || candidates[0]);
   state.document = null;
@@ -749,7 +787,8 @@ async function openDocument(documentId, preferredTab = "") {
   if (documentIndex >= 0) state.documents[documentIndex] = {...state.documents[documentIndex], ...document};
   state.document = document;
   const doc = state.document;
-  state.previewTab = preferredTab || (state.view === "review" && doc.status === "pending" && doc.document_type === "paper" ? "analysis" : "source");
+  const hasStructured = doc.analysis && ["method", "baseline", "datasets", "metrics", "limitations"].some(key => (doc.analysis[key] || []).length);
+  state.previewTab = preferredTab || (hasStructured ? "analysis" : "source");
   renderDocumentList();
   renderPreview();
 }
@@ -1068,7 +1107,7 @@ function renderPreview() {
   const processing = { ready: "读取完成", needs_ocr: "需要文字识别", processing: "正在读取", failed: "读取失败" }[doc.processing_status] || doc.processing_status;
   const analysis = { ready: "分析完成", needs_review: "需要复核", not_required: "无需论文分析", pending: "等待分析", processing: "正在分析", failed: "分析失败" }[doc.analysis_status] || doc.analysis_status;
   $("documentTitle").textContent = doc.title;
-  $("documentInfo").textContent = `${doc.original_filename} · ${documentTypeLabel(doc.document_type)} · ${confidentialityLabel(doc.confidentiality)} · 版本 ${doc.version} · ${processing} · ${analysis} · 副本校验${doc.system_copy_matches_original ? "一致" : "失败"}`;
+  $("documentInfo").textContent = `${doc.original_filename} · 版本 ${doc.version}`;
   $("documentStatus").textContent = statusLabel(doc.status);
   $("documentStatus").className = `status-badge ${doc.status}`;
   for (const tab of document.querySelectorAll("[data-tab]")) {
@@ -1121,7 +1160,7 @@ function renderPreview() {
   $("analyzeDocument").hidden = doc.document_type !== "paper" || doc.analysis_status === "ready" || doc.processing_status !== "ready";
   $("ocrDocument").hidden = doc.processing_status !== "needs_ocr";
   $("ocrDocumentOnline").hidden = doc.processing_status !== "needs_ocr" || doc.confidentiality === "L3" || !state.capabilities?.online_services?.ocr?.configured;
-  $("reviewHint").textContent = pending ? `确认前不会进入检索或正式课题知识。${ready ? "当前可以确认。" : quarantined ? "部分候选已隔离；请对照原文复核并保存修正，再确认入库。" : "请先完成文字识别和结构化分析。"}` : `当前状态：${statusLabel(doc.status)}`;
+  $("reviewHint").textContent = pending ? `确认前不会进入检索或正式课题知识。${ready ? "当前可以确认。" : quarantined ? "部分候选已隔离；请对照原文复核并保存修正，再确认入库。" : "请先完成文字识别和结构化分析。"}` : "";
 }
 
 async function review(approved) {
@@ -1571,13 +1610,11 @@ function showApproval(result, originalBody, asyncTaskId = '', continuation = nul
   state.pendingChat = { body: originalBody, approval: result.approval, asyncTaskId, continuation, watch: watch || state.watchingTasks.get(asyncTaskId), queryPlan: result.query_plan };
   const approval = result.approval;
   const meta = [
-    ["实际服务商", approval.provider],
+    ["发送给谁", approval.provider],
     ["模型 / 目标", `${approval.model_id} · ${approval.destination}`],
     ["用途", approval.purpose],
-    ["操作", approval.operation],
-    ["材料等级", approval.confidentiality],
-    ["发送规模", `${new Set(approval.scope.fragments.map(item => item.document_id).filter(Boolean)).size} 份资料 · ${approval.scope.fragments.filter(item => item.document_id).length} 个片段 · ${approval.scope.fragments.reduce((total, item) => total + item.snippet.length, 0)} 字符`],
-    ["任务", approval.task_id],
+    ["保密级别", approval.confidentiality],
+    ["本次发送", `${new Set(approval.scope.fragments.map(item => item.document_id).filter(Boolean)).size} 份资料 · ${approval.scope.fragments.reduce((total, item) => total + item.snippet.length, 0)} 字符`],
   ];
   $("approvalMeta").replaceChildren();
   for (const [key, value] of meta) {
@@ -1693,7 +1730,8 @@ $("projectForm").addEventListener("submit", async (event) => {
     form.hidden = true;
     await refreshProjects(project.id);
     await selectProject(project.id);
-    toast("课题已创建；资料默认与其他课题隔离");
+    await switchView("library");
+    toast("课题已创建，先上传并确认一份资料，就可以开始提问");
   } catch (error) { toast(error.message); }
   finally { setBusy(form, false); }
 });
@@ -1777,6 +1815,7 @@ $("uploadForm").addEventListener("submit", async (event) => {
   data.append("confidentiality", $("confidentiality").value);
   data.append("document_type", $("documentType").value);
   data.append("chunking_strategy", $("chunkingStrategy").value);
+  data.append("collection_id", $("collectionSelect").value || "");
   setBusy(form, true);
   try {
     const task = await api(`/api/research/projects/${state.projectId}/document-tasks`, { method: "POST", body: data });
@@ -1812,11 +1851,11 @@ for (const tab of previewTabs) {
   });
 }
 
-$("provider").addEventListener("change", () => { $("modelField").hidden = $("provider").value !== "external"; });
+$("provider").addEventListener("change", () => { $("modelId").hidden = $("provider").value !== "external"; });
 $("queryLevel").addEventListener("change", () => {
   if ($("queryLevel").value === "L3" && $("provider").value === "external") {
     $("provider").value = "rag";
-    $("modelField").hidden = true;
+    $("modelId").hidden = true;
     toast("保密资料只使用本地处理，不会调用在线模型");
   }
 });
@@ -1849,6 +1888,7 @@ $("chatForm").addEventListener("submit", async (event) => {
     cross_project_ids: [...document.querySelectorAll(".cross-project:checked")].map((item) => item.value),
     selected_document_ids: [...state.paperScope],
     allow_all_documents: state.allowAllDocuments,
+    collection_id: $("chatCollectionSelect")?.value || "",
     provider: $("provider").value,
     model_id: $("modelId").value.trim(),
     query_confidentiality: $("queryLevel").value,
@@ -1990,7 +2030,7 @@ $("generationForm").addEventListener("submit", async (event) => {
       body: JSON.stringify({
         kind: $("generationKind").value,
         query: $("generationQuery").value.trim(),
-        document_ids: state.document ? [state.document.id] : [],
+        document_ids: [...document.querySelectorAll("#generationDocuments input:checked")].map(item => item.value),
         provider: $("generationProvider").value,
         model_id: $("generationModel").value,
       }),
@@ -2242,7 +2282,14 @@ function renderDiscussion() {
   const log = $("discussionLog");
   log.replaceChildren();
   if (!state.discussion.length) {
-    log.innerHTML = '<p class="empty">可以从"帮我理清这个问题的研究思路"开始。</p>';
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "随便聊，不保证依据，也不会读你的论文。想让我读论文？先上传并确认一份资料。";
+    const action = document.createElement("button");
+    action.type = "button";
+    action.textContent = "去上传资料";
+    action.addEventListener("click", () => switchView("library").catch((error) => toast(error.message)));
+    log.append(empty, action);
     return;
   }
   for (const item of state.discussion) {
@@ -2258,15 +2305,16 @@ function renderDiscussion() {
 
 async function loadDiscussions() {
   if (!state.projectId) return;
-  const result = await api(`/api/research/projects/${state.projectId}/discussions`);
-  const items = result.items || [];
-  if (!items.length) {
+  const history = await fetchConversationHistory();
+  renderHistoryItems($("discussionList"), history);
+  const latest = history.find(item => item.kind === "discussion");
+  if (!latest) {
     state.discussion = [];
     state.discussionId = "";
     renderDiscussion();
     return;
   }
-  await openDiscussion(items[0].id);
+  if (latest.id !== state.discussionId) await openDiscussion(latest.id);
 }
 
 async function openDiscussion(id) {
@@ -2289,15 +2337,45 @@ function appendDiscussionAnswer(text) {
 }
 
 async function sendDiscussion(body) {
-  const result = await api(`/api/research/projects/${state.projectId}/discussion`, {method: "POST", body: JSON.stringify(body)});
-  if (result.status === "awaiting_outbound_approval") {
-    showApproval(result, body, "", async (approval) => {
-      await sendDiscussion({...body, task_id: result.task_id, approval_id: approval.id});
-    });
+  const response = await fetch(`/api/research/projects/${state.projectId}/discussion/stream`, {
+    method: "POST", headers: {"Content-Type": "application/json"}, credentials: "same-origin",
+    body: JSON.stringify(body),
+  });
+  const contentType = response.headers.get("Content-Type") || "";
+  if (contentType.includes("application/json")) {
+    const payload = await response.json();
+    const result = payload.data || payload;
+    if (result.status === "awaiting_outbound_approval") {
+      showApproval(result, body, "", async (approval) => {
+        await sendDiscussion({...body, task_id: result.task_id, approval_id: approval.id});
+      });
+      return;
+    }
+    if (result.answer) {
+      state.discussionId = result.conversation_id || state.discussionId;
+      appendDiscussionAnswer(result.answer);
+    }
     return;
   }
-  state.discussionId = result.conversation_id || state.discussionId;
-  appendDiscussionAnswer(result.answer);
+  state.discussion.push({role: "assistant", content: ""});
+  const index = state.discussion.length - 1;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, {stream: true});
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop();
+    for (const part of parts) {
+      if (!part.startsWith("data: ")) continue;
+      const payload = JSON.parse(part.slice(6));
+      if (payload.done) { state.discussionId = payload.conversation_id || state.discussionId; continue; }
+      state.discussion[index].content += payload.text;
+      renderDiscussion();
+    }
+  }
 }
 
 $("discussionForm").addEventListener("submit", async (event) => {
@@ -2305,6 +2383,15 @@ $("discussionForm").addEventListener("submit", async (event) => {
   if (!state.projectId) { toast("请先选择课题"); return; }
   const message = $("discussionInput").value.trim();
   if (!message) return;
+  if ($("useResearchDocs")?.checked) {
+    const scope = $("discussionDocScope")?.value || "";
+    state.paperScope = scope ? new Set([scope]) : new Set();
+    await switchView("chat");
+    $("question").value = message;
+    $("chatForm").requestSubmit();
+    $("discussionInput").value = "";
+    return;
+  }
   const history = state.discussion.slice(-10);
   state.discussion.push({role: "user", content: message});
   renderDiscussion();
@@ -2438,23 +2525,6 @@ $("newDiscussionButton").addEventListener("click", () => {
   renderDiscussion();
 });
 
-$("discReminderForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  try {
-    await api("/api/schedules", {method: "POST", body: JSON.stringify({
-      name: $("discReminderName").value.trim(),
-      job_kind: "custom_nl",
-      prompt_text: $("discReminderPrompt").value.trim(),
-      trigger: {type: "cron", expr: $("discReminderCron").value.trim()},
-      tz: $("discReminderTz").value.trim() || "Asia/Shanghai",
-      delivery: "in_app", channel_preference: "auto", enabled: true,
-    })});
-    toast("提醒已创建，可在任务中心的“定时与提醒”查看");
-    $("discReminderName").value = "";
-    $("discReminderPrompt").value = "";
-  } catch (error) { toast(error.message); }
-});
-
 $("discWebpageForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!state.projectId) { toast("请先选择课题"); return; }
@@ -2470,6 +2540,7 @@ $("discWebpageForm").addEventListener("submit", async (event) => {
 });
 
 $("docStatusFilter").addEventListener("change", renderDocumentList);
+$("docSearch").addEventListener("input", renderDocumentList);
 
 $("dataTabSettings").addEventListener("click", () => {
   $("dataTabSettings").classList.add("active");
@@ -2482,4 +2553,245 @@ $("dataTabMine").addEventListener("click", () => {
   $("dataTabSettings").classList.remove("active");
   $("dataSettings").hidden = true;
   $("dataMine").hidden = false;
+});
+
+$("dismissIntro").addEventListener("click", () => {
+  $("productIntro").hidden = true;
+  try { sessionStorage.setItem("researchIntroDismissed", "1"); } catch {}
+});
+try {
+  if (sessionStorage.getItem("researchIntroDismissed")) $("productIntro").hidden = true;
+} catch {}
+
+function renderGenerationDocuments() {
+  const container = $("generationDocuments");
+  if (!container) return;
+  container.replaceChildren();
+  const approved = state.documents.filter(doc => doc.status === "approved");
+  if (!approved.length) {
+    container.innerHTML = '<p class="empty">还没有已确认资料；先到资料库上传并确认。</p>';
+    return;
+  }
+  for (const doc of approved) {
+    const label = document.createElement("label");
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.value = doc.id;
+    const text = document.createElement("span");
+    text.textContent = `${doc.title} · v${doc.version}`;
+    label.append(checkbox, text);
+    container.append(label);
+  }
+}
+
+$("writingTemplate").addEventListener("change", () => {
+  const template = $("writingTemplate").value;
+  if (!template) return;
+  const prompts = {
+    "研究背景": "基于所选资料写一段研究背景，说明研究问题、现有方法局限和本工作的切入点，所有事实用 [S编号] 标注来源。",
+    "相关工作": "基于所选资料写一段相关工作，按方法路线归纳，不编造未读过的文献，所有事实用 [S编号] 标注来源。",
+    "审稿回复": "基于所选资料起草一份审稿回复，逐条回应质疑，引用资料证据，缺少依据的地方写待补充实验。",
+  };
+  $("generationKind").value = "writing";
+  $("generationQuery").value = prompts[template] || "";
+});
+
+function appendWritingMessage(role, content) {
+  const log = $("writingChatLog");
+  if (log.querySelector(".empty")) log.replaceChildren();
+  const article = document.createElement("article");
+  article.className = `message ${role}`;
+  const text = document.createElement("p");
+  text.textContent = content;
+  article.append(text);
+  log.append(article);
+  log.scrollTop = log.scrollHeight;
+}
+
+$("writingChatForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!state.projectId) { toast("请先选择课题"); return; }
+  const request = $("writingChatInput").value.trim();
+  if (!request) return;
+  appendWritingMessage("user", request);
+  $("writingChatInput").value = "";
+  const form = event.currentTarget;
+  setBusy(form, true);
+  try {
+    const task = await api(`/api/research/projects/${state.projectId}/generation-tasks`, {
+      method: "POST",
+      body: JSON.stringify({
+        kind: $("generationKind").value || "writing",
+        query: request,
+        document_ids: [...document.querySelectorAll("#generationDocuments input:checked")].map(item => item.value),
+        provider: "external",
+        model_id: $("generationModel").value,
+      }),
+    });
+    state.watchingTasks.set(task.id, {origin: "writingChat"});
+    const deadline = Date.now() + 90000;
+    while (Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      const tasks = await api("/api/research/tasks");
+      const current = (tasks.async_items || []).find(item => item.id === task.id);
+      if (current && ["completed", "failed", "cancelled"].includes(current.status)) {
+        if (current.status === "completed") appendWritingMessage("assistant", current.result?.content || "没有生成内容");
+        else appendWritingMessage("assistant", `生成未完成：${current.error || current.status}`);
+        break;
+      }
+    }
+  } catch (error) { toast(error.message); }
+  finally { setBusy(form, false); }
+});
+
+for (const [inputId, formId] of [["discussionInput", "discussionForm"], ["question", "chatForm"], ["writingChatInput", "writingChatForm"]]) {
+  $(inputId).addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      $(formId).requestSubmit();
+    }
+  });
+}
+
+$("useResearchDocs").addEventListener("change", () => {
+  const scope = $("discussionDocScope");
+  scope.hidden = !$("useResearchDocs").checked;
+  if (!$("useResearchDocs").checked) return;
+  const approved = state.documents.filter(doc => doc.status === "approved");
+  const current = scope.value;
+  scope.replaceChildren();
+  const all = document.createElement("option");
+  all.value = "";
+  all.textContent = "全部资料";
+  scope.append(all);
+  for (const doc of approved) {
+    const option = document.createElement("option");
+    option.value = doc.id;
+    option.textContent = doc.title;
+    scope.append(option);
+  }
+  scope.value = current;
+});
+
+$("saveSharedScope").addEventListener("click", async () => {
+  if (!state.projectId) return;
+  const ids = [...document.querySelectorAll(".cross-project:checked")].map(item => item.value);
+  try {
+    await api(`/api/research/projects/${state.projectId}`, {method: "PATCH", body: JSON.stringify({shared_project_ids: ids})});
+    const current = state.projects.find(item => item.id === state.projectId);
+    if (current) current.shared_project_ids = ids;
+    toast("已保存：本课题默认共享这些课题的资料库");
+  } catch (error) { toast(error.message); }
+});
+
+
+$("saveDbSettings").addEventListener("click", async () => {
+  const collectionId = $("collectionSelect").value;
+  if (!collectionId) { toast("请先选择知识库"); return; }
+  try {
+    await api(`/api/research/collections/${collectionId}`, {method: "PATCH", body: JSON.stringify({
+      name: $("collectionSelect").selectedOptions[0]?.textContent || "知识库",
+      chunking_strategy: $("dbChunking").value,
+      chunk_size: Number($("dbChunkSize").value || 1600),
+      chunk_overlap: Number($("dbChunkOverlap").value || 200),
+      retrieval_mode: $("dbRetrievalMode").value,
+      top_k: Number($("dbTopK").value || 3),
+    })});
+    $("chunkingStrategy").value = $("dbChunking").value;
+    toast("知识库设置已保存");
+  } catch (error) { toast(error.message); }
+});
+
+$("collectionSelect").addEventListener("change", async () => {
+  const id = $("collectionSelect").value;
+  if (!id) return;
+  const result = await api(`/api/research/projects/${state.projectId}/collections`);
+  const current = (result.items || []).find(item => item.id === id);
+  if (!current) return;
+  $("dbChunking").value = current.chunking_strategy || "auto";
+  $("dbChunkSize").value = current.chunk_size || 1600;
+  $("dbChunkOverlap").value = current.chunk_overlap || 200;
+  $("dbRetrievalMode").value = current.retrieval_mode || "hybrid";
+  $("dbTopK").value = current.top_k || 3;
+});
+
+async function loadCollections() {
+  const select = $("collectionSelect");
+  if (!state.projectId) { select.replaceChildren(); return; }
+  const result = await api(`/api/research/projects/${state.projectId}/collections`);
+  const current = select.value;
+  select.replaceChildren();
+  for (const item of result.items || []) {
+    const option = document.createElement("option");
+    option.value = item.id;
+    option.textContent = item.name;
+    select.append(option);
+  }
+  if (current && [...select.options].some(option => option.value === current)) select.value = current;
+  const chatSelect = $("chatCollectionSelect");
+  if (chatSelect) {
+    const chatCurrent = chatSelect.value;
+    chatSelect.replaceChildren();
+    const allOption = document.createElement("option");
+    allOption.value = "";
+    allOption.textContent = "全部资料库";
+    chatSelect.append(allOption);
+    for (const item of result.items || []) {
+      const option = document.createElement("option");
+      option.value = item.id;
+      option.textContent = item.name;
+      chatSelect.append(option);
+    }
+    if ([...chatSelect.options].some(option => option.value === chatCurrent)) chatSelect.value = chatCurrent;
+  }
+}
+
+$("libraryNewProject").addEventListener("click", async () => {
+  if (!state.projectId) { toast("请先选择课题"); return; }
+  const input = $("newCollectionName");
+  if (input.hidden) {
+    input.hidden = false;
+    input.focus();
+    $("libraryNewProject").textContent = "创建";
+    return;
+  }
+  const name = input.value;
+  if (!name || !name.trim()) { toast("请输入知识库名称"); return; }
+  try {
+    const created = await api(`/api/research/projects/${state.projectId}/collections`, {method: "POST", body: JSON.stringify({name: name.trim()})});
+    await loadCollections();
+    if (created?.id) $("collectionSelect").value = created.id;
+    input.value = "";
+    input.hidden = true;
+    $("libraryNewProject").textContent = "新建知识库";
+    toast("知识库已创建，可以上传文档");
+  } catch (error) { toast(error.message); }
+});
+
+const SUPPORTED_UPLOAD_SUFFIXES = [".pdf", ".docx", ".md", ".markdown", ".tex", ".csv", ".html", ".htm"];
+
+$("folderInput").addEventListener("change", async () => {
+  if (!state.projectId) { toast("请先选择课题"); return; }
+  const files = [...$("folderInput").files].filter(file =>
+    SUPPORTED_UPLOAD_SUFFIXES.some(suffix => file.name.toLowerCase().endsWith(suffix))
+  );
+  if (!files.length) { toast("文件夹里没有可上传的文档"); return; }
+  let completed = 0;
+  toast(`开始上传 ${files.length} 个文件`);
+  for (const file of files) {
+    const data = new FormData();
+    data.append("file", file);
+    data.append("confidentiality", $("confidentiality").value);
+    data.append("document_type", $("documentType").value);
+    data.append("chunking_strategy", $("chunkingStrategy").value);
+    data.append("collection_id", $("collectionSelect").value || "");
+    try {
+      const task = await api(`/api/research/projects/${state.projectId}/document-tasks`, {method: "POST", body: data});
+      state.watchingTasks.set(task.id, {origin: "upload"});
+      completed += 1;
+    } catch (error) { toast(`${file.name} 上传失败：${error.message}`); }
+  }
+  await refreshTasks();
+  toast(`已提交 ${completed}/${files.length} 个文件，完成后请到“待我确认”核对`);
+  $("folderInput").value = "";
 });
